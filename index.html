@@ -95,6 +95,8 @@
         const CheckSquare = (p) => <Icon name="CheckSquare" {...p} />;
         const Square = (p) => <Icon name="Square" {...p} />;
         const Server = (p) => <Icon name="Server" {...p} />;
+        const LogOut = (p) => <Icon name="LogOut" {...p} />;
+        const UserPlus = (p) => <Icon name="UserPlus" {...p} />;
         
 
         // --- CONFIGURATION ---
@@ -549,7 +551,7 @@
                 try {
                     const j = await gasPost({ mode: 'login', id: id.trim(), password: pw });
                     if (j.status !== 'success') throw new Error(j.message || '로그인에 실패했습니다.');
-                    onLogin({ id: j.id, name: j.name, token: j.token, exp: j.exp });
+                    onLogin({ id: j.id, name: j.name, role: j.role || '일반', token: j.token, exp: j.exp });
                 } catch (err) {
                     setError(err.message || '로그인에 실패했습니다.');
                     setPw("");
@@ -589,6 +591,208 @@
                         >{busy ? '확인 중…' : '로그인'}</button>
                         <p className="text-[11px] text-gray-400 text-center">계정이 없으면 관리자에게 요청해 주세요.</p>
                     </form>
+                </div>
+            );
+        };
+
+        // 👤 [추가] 계정 창: 내 비밀번호 변경 + 로그아웃 + (관리자) 사용자 추가·관리
+        const AccountModal = ({ auth, onClose, onLogout, onAuthExpired, showToast }) => {
+            const isAdmin = auth.role === '관리자';
+            const [pwForm, setPwForm] = useState({ current: '', next: '', confirm: '' });
+            const [pwBusy, setPwBusy] = useState(false);
+            const [users, setUsers] = useState([]);
+            const [listLoading, setListLoading] = useState(false);
+            const [error, setError] = useState('');
+            const [newUser, setNewUser] = useState({ id: '', name: '', password: '', role: '일반' });
+            const [addBusy, setAddBusy] = useState(false);
+            const [resetFor, setResetFor] = useState('');   // 비밀번호 재설정 입력을 연 아이디
+            const [resetPw, setResetPw] = useState('');
+            const [rowBusy, setRowBusy] = useState('');
+
+            const call = async (body) => {
+                const j = await gasPost({ ...body, token: auth.token });
+                if (j.code === 'AUTH') { onAuthExpired(); throw new Error(j.message); }
+                if (j.status !== 'success') throw new Error(j.message || '요청 실패');
+                return j;
+            };
+
+            useEffect(() => {
+                if (!isAdmin) return;
+                setListLoading(true);
+                call({ mode: 'user_list' })
+                    .then(j => setUsers(j.users || []))
+                    .catch(e => setError(e.message))
+                    .finally(() => setListLoading(false));
+            }, [isAdmin]);
+
+            const changeOwnPassword = async (e) => {
+                e.preventDefault();
+                if (pwForm.next.length < 6) { showToast('새 비밀번호는 6자 이상이어야 합니다.'); return; }
+                if (pwForm.next !== pwForm.confirm) { showToast('새 비밀번호 확인이 일치하지 않습니다.'); return; }
+                setPwBusy(true);
+                try {
+                    await call({ mode: 'change_password', current: pwForm.current, password: pwForm.next });
+                    setPwForm({ current: '', next: '', confirm: '' });
+                    showToast('✅ 비밀번호를 바꿨습니다.');
+                } catch (err) { showToast(`⚠️ ${err.message}`); }
+                finally { setPwBusy(false); }
+            };
+
+            const addUser = async (e) => {
+                e.preventDefault();
+                setAddBusy(true);
+                setError('');
+                try {
+                    const j = await call({ mode: 'user_create', ...newUser, id: newUser.id.trim(), name: newUser.name.trim() });
+                    setUsers(j.users || []);
+                    showToast(`✅ '${newUser.name.trim()}(${newUser.id.trim()})' 계정을 만들었습니다.`);
+                    setNewUser({ id: '', name: '', password: '', role: '일반' });
+                } catch (err) { setError(err.message); }
+                finally { setAddBusy(false); }
+            };
+
+            const updateUser = async (id, patch, doneMsg) => {
+                setRowBusy(id);
+                setError('');
+                try {
+                    const j = await call({ mode: 'user_update', id, ...patch });
+                    setUsers(j.users || []);
+                    if (doneMsg) showToast(doneMsg);
+                } catch (err) { setError(err.message); }
+                finally { setRowBusy(''); }
+            };
+
+            const resetPassword = async (id) => {
+                if (resetPw.length < 6) { showToast('비밀번호는 6자 이상이어야 합니다.'); return; }
+                setRowBusy(id);
+                setError('');
+                try {
+                    await call({ mode: 'user_reset_password', id, password: resetPw });
+                    setResetFor(''); setResetPw('');
+                    showToast(`✅ '${id}' 비밀번호를 재설정했습니다.`);
+                } catch (err) { setError(err.message); }
+                finally { setRowBusy(''); }
+            };
+
+            const inputCls = "w-full min-w-0 bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100";
+            const isMe = (u) => u.id.toLowerCase() === String(auth.id).toLowerCase();
+
+            return (
+                <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in" onClick={(e) => e.target === e.currentTarget && onClose()}>
+                    <div className={`bg-white w-full ${isAdmin ? 'max-w-2xl' : 'max-w-sm'} max-h-[90vh] overflow-y-auto rounded-3xl shadow-2xl animate-slide-up`}>
+                        {/* 내 계정 */}
+                        <div className="flex items-center justify-between gap-3 px-6 pt-6 pb-4 border-b border-gray-100">
+                            <div className="flex items-center gap-3 min-w-0">
+                                <span className="w-10 h-10 rounded-xl bg-blue-600 text-white font-bold flex items-center justify-center shrink-0">{String(auth.name || '?').slice(0, 1)}</span>
+                                <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                        <span className="font-bold text-gray-900 truncate">{auth.name}</span>
+                                        {isAdmin && <span className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded-full shrink-0">관리자</span>}
+                                    </div>
+                                    <span className="text-xs text-gray-400 font-mono">{auth.id}</span>
+                                </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                                <button onClick={onLogout} className="flex items-center gap-1 text-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 px-3 py-2 rounded-xl transition-colors">
+                                    <LogOut size={13} /> 로그아웃
+                                </button>
+                                <button onClick={onClose} title="닫기" className="p-2 hover:bg-gray-100 rounded-full"><X size={18} className="text-gray-400" /></button>
+                            </div>
+                        </div>
+
+                        <div className="p-6 space-y-6">
+                            {/* 비밀번호 변경 */}
+                            <form onSubmit={changeOwnPassword} className="space-y-2">
+                                <h4 className="text-sm font-bold text-gray-800">비밀번호 변경</h4>
+                                <div className={`grid gap-2 ${isAdmin ? 'sm:grid-cols-3' : ''}`}>
+                                    <input type="password" autoComplete="current-password" placeholder="현재 비밀번호" value={pwForm.current} onChange={e => setPwForm({ ...pwForm, current: e.target.value })} className={inputCls} />
+                                    <input type="password" autoComplete="new-password" placeholder="새 비밀번호 (6자 이상)" value={pwForm.next} onChange={e => setPwForm({ ...pwForm, next: e.target.value })} className={inputCls} />
+                                    <input type="password" autoComplete="new-password" placeholder="새 비밀번호 확인" value={pwForm.confirm} onChange={e => setPwForm({ ...pwForm, confirm: e.target.value })} className={inputCls} />
+                                </div>
+                                <div className="flex justify-end">
+                                    <button type="submit" disabled={pwBusy || !pwForm.current || !pwForm.next} className="text-xs font-bold text-white bg-slate-800 hover:bg-slate-900 disabled:opacity-40 px-4 py-2 rounded-xl transition-colors">
+                                        {pwBusy ? '바꾸는 중…' : '비밀번호 바꾸기'}
+                                    </button>
+                                </div>
+                            </form>
+
+                            {/* 사용자 관리 (관리자) */}
+                            {isAdmin && (
+                                <div className="space-y-3 pt-5 border-t border-gray-100">
+                                    <div className="flex items-center justify-between">
+                                        <h4 className="text-sm font-bold text-gray-800">사용자 관리</h4>
+                                        <span className="text-[11px] text-gray-400">{users.length}명</span>
+                                    </div>
+
+                                    {/* 새 사용자 */}
+                                    <form onSubmit={addUser} className="rounded-2xl bg-blue-50/50 border border-blue-100 p-3 space-y-2">
+                                        <span className="text-xs font-bold text-blue-700">새 사용자 추가</span>
+                                        <div className="grid grid-cols-2 sm:grid-cols-[1fr_1fr_1fr_auto] gap-2">
+                                            <input placeholder="아이디" autoComplete="off" value={newUser.id} onChange={e => setNewUser({ ...newUser, id: e.target.value })} className={inputCls + ' bg-white'} />
+                                            <input placeholder="이름" autoComplete="off" value={newUser.name} onChange={e => setNewUser({ ...newUser, name: e.target.value })} className={inputCls + ' bg-white'} />
+                                            <input type="password" placeholder="초기 비밀번호" autoComplete="new-password" value={newUser.password} onChange={e => setNewUser({ ...newUser, password: e.target.value })} className={inputCls + ' bg-white'} />
+                                            <select value={newUser.role} onChange={e => setNewUser({ ...newUser, role: e.target.value })} className={inputCls + ' bg-white sm:w-24'}>
+                                                <option value="일반">일반</option>
+                                                <option value="관리자">관리자</option>
+                                            </select>
+                                        </div>
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="text-[11px] text-gray-400">아이디는 영문·숫자, 비밀번호는 6자 이상. 초기 비밀번호는 본인에게 따로 전달해 주세요.</span>
+                                            <button type="submit" disabled={addBusy || !newUser.id.trim() || !newUser.name.trim() || !newUser.password} className="shrink-0 flex items-center gap-1 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-40 px-4 py-2 rounded-xl transition-colors">
+                                                <UserPlus size={13} /> {addBusy ? '추가 중…' : '추가'}
+                                            </button>
+                                        </div>
+                                    </form>
+
+                                    {error && <p className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{error}</p>}
+
+                                    {/* 사용자 목록 */}
+                                    {listLoading ? (
+                                        <p className="text-xs text-gray-400 py-4 text-center">불러오는 중…</p>
+                                    ) : (
+                                        <div className="divide-y divide-gray-100 border border-gray-100 rounded-2xl">
+                                            {users.map(u => (
+                                                <div key={u.id} className={`px-3 py-2.5 ${u.active ? '' : 'bg-gray-50'}`}>
+                                                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                                                        <div className="flex-1 min-w-[140px]">
+                                                            <div className="flex items-center gap-1.5">
+                                                                <span className={`text-sm font-bold ${u.active ? 'text-gray-800' : 'text-gray-400 line-through'}`}>{u.name}</span>
+                                                                {u.role === '관리자' && <span className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 rounded-full">관리자</span>}
+                                                                {!u.active && <span className="text-[10px] font-bold text-gray-500 bg-gray-100 border border-gray-200 px-1.5 rounded-full">중지</span>}
+                                                                {isMe(u) && <span className="text-[10px] text-blue-600">나</span>}
+                                                            </div>
+                                                            <span className="text-[11px] text-gray-400 font-mono">{u.id}</span>
+                                                            <span className="text-[11px] text-gray-300"> · 최근 로그인 {u.lastLogin ? u.lastLogin.slice(0, 16) : '없음'}</span>
+                                                        </div>
+                                                        <div className="flex items-center gap-1">
+                                                            <button disabled={rowBusy === u.id} onClick={() => { setResetFor(resetFor === u.id ? '' : u.id); setResetPw(''); }} className="text-[11px] font-bold text-gray-600 bg-gray-100 hover:bg-gray-200 px-2.5 py-1.5 rounded-lg disabled:opacity-40">비밀번호</button>
+                                                            {!isMe(u) && (
+                                                                <>
+                                                                    <button disabled={rowBusy === u.id} onClick={() => updateUser(u.id, { role: u.role === '관리자' ? '일반' : '관리자' }, `✅ '${u.name}' 권한을 바꿨습니다.`)} className="text-[11px] font-bold text-amber-700 bg-amber-50 hover:bg-amber-100 px-2.5 py-1.5 rounded-lg disabled:opacity-40">
+                                                                        {u.role === '관리자' ? '관리자 해제' : '관리자로'}
+                                                                    </button>
+                                                                    <button disabled={rowBusy === u.id} onClick={() => { if (u.active && !window.confirm(`'${u.name}(${u.id})' 계정을 사용 중지할까요? 다시 켤 수 있습니다.`)) return; updateUser(u.id, { active: !u.active }, u.active ? `'${u.name}' 계정을 사용 중지했습니다.` : `✅ '${u.name}' 계정을 다시 사용합니다.`); }} className={`text-[11px] font-bold px-2.5 py-1.5 rounded-lg disabled:opacity-40 ${u.active ? 'text-rose-600 bg-rose-50 hover:bg-rose-100' : 'text-green-700 bg-green-50 hover:bg-green-100'}`}>
+                                                                        {u.active ? '사용 중지' : '다시 사용'}
+                                                                    </button>
+                                                                </>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                    {resetFor === u.id && (
+                                                        <div className="flex items-center gap-2 mt-2">
+                                                            <input type="password" autoFocus autoComplete="new-password" placeholder={`${u.name}의 새 비밀번호 (6자 이상)`} value={resetPw} onChange={e => setResetPw(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') resetPassword(u.id); }} className={inputCls} />
+                                                            <button disabled={rowBusy === u.id || !resetPw} onClick={() => resetPassword(u.id)} className="shrink-0 text-xs font-bold text-white bg-slate-800 hover:bg-slate-900 disabled:opacity-40 px-3 py-2 rounded-xl">재설정</button>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            ))}
+                                            {users.length === 0 && <p className="text-xs text-gray-400 py-4 text-center">사용자가 없습니다.</p>}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                    </div>
                 </div>
             );
         };
@@ -1040,8 +1244,22 @@
             const setAuth = (a) => { saveAuth(a); setAuthState(a); };
             const handleLogout = () => {
                 if (!window.confirm('로그아웃하시겠습니까?')) return;
+                setShowAccount(false);
                 setAuth(null);
             };
+            const [showAccount, setShowAccount] = useState(false);
+            const expireAuth = () => { setShowAccount(false); setAuth(null); showToast('🔐 로그인이 만료되었습니다. 다시 로그인해 주세요.'); };
+
+            // 👤 [추가] 들어올 때 권한·사용여부를 다시 확인 (예전 로그인 정보엔 권한이 없고, 중지된 계정은 내보냄)
+            useEffect(() => {
+                if (!auth || !auth.token) return;
+                gasPost({ mode: 'whoami', token: auth.token })
+                    .then(j => {
+                        if (j.code === 'AUTH') { setAuth(null); return; }
+                        if (j.status === 'success' && (j.role !== auth.role || j.name !== auth.name)) setAuth({ ...auth, name: j.name, role: j.role });
+                    })
+                    .catch(() => {});  // 서버 미배포·네트워크 오류는 무시 (기존 정보로 계속 사용)
+            }, [auth && auth.token]);
 
             // 🗂️ [추가] 편성 이력: 지금 화면의 큐레이션 ID / 불러온 원본 이력 ID / 이력 화면으로 가기 전 화면
             const [historyId, setHistoryId] = useState("");
@@ -1054,6 +1272,24 @@
                 { label: "테스트 블록 B", libId: "LIB_TEST_02", raceId: "RACE_TEST_002" }
             ]);
             const [selectedPreset, setSelectedPreset] = useState("");
+            // 👤 [추가] 내가 만들거나 수정한 프리셋을 먼저 (최근 수정순), 나머지는 시트 순서대로
+            const presetGroups = useMemo(() => {
+                const me = String((auth && auth.id) || '').toLowerCase();
+                const list = presetMappings || [];
+                const mine = list.filter(p => me && String(p.ownerId || '').toLowerCase() === me)
+                    .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+                return { mine, others: list.filter(p => !mine.includes(p)) };
+            }, [presetMappings, auth && auth.id]);
+            const renderPresetOptions = (keyPrefix) => {
+                const opt = (p, withOwner) => (
+                    <option key={`${keyPrefix}${p.label}`} value={p.label}>{p.label}{withOwner && p.ownerName ? ` · ${p.ownerName}` : ''}</option>
+                );
+                if (presetGroups.mine.length === 0) return presetGroups.others.map(p => opt(p, true));
+                return [
+                    <optgroup key={`${keyPrefix}g-mine`} label="⭐ 내 프리셋">{presetGroups.mine.map(p => opt(p, false))}</optgroup>,
+                    presetGroups.others.length > 0 && <optgroup key={`${keyPrefix}g-others`} label="그 외 프리셋">{presetGroups.others.map(p => opt(p, true))}</optgroup>
+                ];
+            };
             const [targetLibrary, setTargetLibrary] = useState(""); // 명칭 또는 ID
             const [targetRaceId, setTargetRaceId] = useState("");
             const [manualTargetLib, setManualTargetLib] = useState(""); // 수동 다이렉트 전송용
@@ -1466,18 +1702,19 @@
                 }
                 showToast("구글 시트에 프리셋 저장 중...");
                 try {
-                    await fetch(`${GAS_API_URL}?mode=save_preset&label=${encodeURIComponent(presetForm.label)}&libId=${encodeURIComponent(presetForm.libId)}&raceId=${encodeURIComponent(presetForm.raceId)}`);
-                    
+                    // 👤 [수정] 로그인 토큰과 함께 저장 → 시트에 작성자·수정일시가 기록됨
+                    const j = await gasPost({ mode: 'save_preset', token: auth.token, label: String(presetForm.label).trim(), libId: String(presetForm.libId).trim(), raceId: String(presetForm.raceId || '').trim() });
+                    if (j.code === 'AUTH') { expireAuth(); return; }
+                    if (j.status !== 'success') throw new Error(j.message || '저장 실패');
+
                     // 로컬 상태 즉시 업데이트
-                    setPresetMappings(prev => {
-                        const filtered = prev.filter(p => p.label !== presetForm.label);
-                        return [...filtered, presetForm];
-                    });
-                    setSelectedPreset(presetForm.label);
+                    const saved = j.preset;
+                    setPresetMappings(prev => [...prev.filter(p => p.label !== saved.label), saved]);
+                    setSelectedPreset(saved.label);
                     setShowPresetModal(false);
                     showToast("✅ 프리셋이 성공적으로 저장되었습니다.");
                 } catch (e) {
-                    showToast("⚠️ 프리셋 저장 실패");
+                    showToast(`⚠️ 프리셋 저장 실패: ${e.message}`);
                 }
             };
 
@@ -2565,8 +2802,9 @@
 
                                 {/* 🔐 [추가] 로그인 사용자 */}
                                 <button
-                                    onClick={handleLogout}
-                                    title={`${auth.name} (${auth.id}) · 클릭하면 로그아웃`}
+                                    onClick={() => setShowAccount(true)}
+                                    title={`${auth.name} (${auth.id}) · ${auth.role === '관리자' ? '계정·사용자 관리' : '계정 · 로그아웃'}`}
+                                    aria-label="계정"
                                     className="flex items-center gap-1.5 pl-1.5 pr-3 py-1.5 rounded-xl border border-gray-200 bg-white hover:bg-gray-50 transition-colors"
                                 >
                                     <span className="w-6 h-6 rounded-lg bg-blue-600 text-white text-[11px] font-bold flex items-center justify-center">{String(auth.name || '?').slice(0, 1)}</span>
@@ -3001,9 +3239,7 @@
                                                 className="flex-1 min-w-0 w-full truncate bg-gray-50 border border-gray-200 text-sm rounded-xl px-3 py-2.5 focus:outline-none focus:border-blue-500 font-medium text-gray-700"
                                             >
                                                 <option value="">프리셋 직접 선택...</option>
-                                                {presetMappings && presetMappings.map(p => (
-                                                    <option key={p.label} value={p.label}>{p.label}</option>
-                                                ))}
+                                                {renderPresetOptions('')}
                                             </select>
                                             <button onClick={() => openPresetModal(false)} className="shrink-0 px-3 py-2.5 text-xs font-bold bg-indigo-50 text-indigo-600 rounded-xl hover:bg-indigo-100 whitespace-nowrap">
                                                 + 신규
@@ -3454,9 +3690,7 @@
                                                     className="w-28 bg-white border border-gray-200 text-xs rounded-xl px-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium text-gray-600 cursor-pointer"
                                                 >
                                                     <option value="">프리셋...</option>
-                                                    {presetMappings && presetMappings.map(p => (
-                                                        <option key={`manual-${p.label}`} value={p.label}>{p.label}</option>
-                                                    ))}
+                                                    {renderPresetOptions('manual-')}
                                                 </select>
                                             </div>
                                             <p className="text-[10px] text-gray-400 pl-1">* 프리셋 선택 시 라이브러리 ID 정보만 가져옵니다.</p>
@@ -3480,6 +3714,16 @@
                                     </button>
                                 </div>
                             </div>
+                        )}
+                        {/* 👤 [추가] 계정 · 사용자 관리 */}
+                        {showAccount && (
+                            <AccountModal
+                                auth={auth}
+                                onClose={() => setShowAccount(false)}
+                                onLogout={handleLogout}
+                                onAuthExpired={expireAuth}
+                                showToast={showToast}
+                            />
                         )}
                         {/* 👇 이 부분에 프리셋 팝업 코드를 추가하세요! 👇 */}
                         {showPresetModal && (
