@@ -660,6 +660,134 @@
             );
         };
 
+        // 🤖 [추가] Gemini 모델 우선순위 (관리자): 순서 바꾸기·추가·삭제·테스트 → GAS 스크립트 속성에 저장
+        const ModelPriorityPanel = ({ call, showToast }) => {
+            const [open, setOpen] = useState(false);
+            const [data, setData] = useState(null);        // 서버 값 { models, defaults, customized, updated, available }
+            const [list, setList] = useState([]);           // 편집 중인 순서
+            const [newModel, setNewModel] = useState('');
+            const [tests, setTests] = useState({});         // 모델 → { busy, ok, ms, error }
+            const [busy, setBusy] = useState(false);
+            const [error, setError] = useState('');
+            const NAME_RE = /^gemini-[a-z0-9.\-]{1,60}$/;
+
+            useEffect(() => {
+                if (!open || data) return;
+                call({ mode: 'model_settings_get' })
+                    .then(j => { setData(j); setList(j.models); })
+                    .catch(e => setError(e.message));
+            }, [open]);
+
+            const dirty = data && JSON.stringify(list) !== JSON.stringify(data.models);
+            // 추천·대화는 글로 답하는 모델만 쓸 수 있으므로 음성·이미지·로봇 등 전용 모델은 목록에서 뺌 (직접 입력은 가능)
+            const textModels = ((data && data.available) || []).filter(m => !/tts|image|transcribe|computer-use|robotics|nano-banana|customtools|embedding/.test(m.name));
+            const move = (i, d) => setList(l => { const n = l.slice(); const j = i + d; if (j < 0 || j >= n.length) return l; [n[i], n[j]] = [n[j], n[i]]; return n; });
+            const remove = (i) => setList(l => l.filter((_, k) => k !== i));
+            const add = () => {
+                const m = newModel.trim().replace(/^models\//, '');
+                if (!NAME_RE.test(m)) { setError('모델 이름은 gemini- 로 시작해야 합니다 (예: gemini-3.8-flash).'); return; }
+                if (list.includes(m)) { setError('이미 목록에 있는 모델입니다.'); return; }
+                if (list.length >= 5) { setError('모델은 5개까지 넣을 수 있습니다.'); return; }
+                setList(l => [...l, m]); setNewModel(''); setError('');
+            };
+            const test = async (m) => {
+                setTests(t => ({ ...t, [m]: { busy: true } }));
+                try { const j = await call({ mode: 'model_test', model: m }); setTests(t => ({ ...t, [m]: j })); }
+                catch (e) { setTests(t => ({ ...t, [m]: { ok: false, error: e.message } })); }
+            };
+            const save = async (models) => {
+                setBusy(true); setError('');
+                try {
+                    const j = await call({ mode: 'model_settings_set', models });
+                    setData(d => ({ ...d, models: j.models, customized: j.customized, updated: j.updated }));
+                    setList(j.models);
+                    showToast('✅ AI 모델 우선순위를 저장했습니다. 다음 요청부터 적용됩니다.');
+                } catch (e) { setError(e.message); }
+                finally { setBusy(false); }
+            };
+
+            return (
+                <div className="rounded-2xl border border-violet-200 bg-violet-50/40">
+                    <button onClick={() => setOpen(o => !o)} className="w-full flex items-center justify-between gap-2 px-4 py-3 text-left">
+                        <span className="flex items-center gap-2">
+                            <Sparkles size={16} className="text-violet-600" />
+                            <span>
+                                <span className="block text-sm font-bold text-gray-800">AI 모델 우선순위</span>
+                                <span className="block text-[11px] text-gray-500">{data ? data.models.join(' → ') : '추천·대화에 쓸 Gemini 모델 순서 (1순위가 실패하면 다음 모델)'}</span>
+                            </span>
+                        </span>
+                        <span className={`text-violet-600 transition-transform ${open ? 'rotate-180' : ''}`}>▾</span>
+                    </button>
+                    {open && (
+                        <div className="px-4 pb-4 space-y-3">
+                            {!data && !error && <p className="text-xs text-gray-400">불러오는 중…</p>}
+                            {data && (
+                                <>
+                                    <ol className="space-y-1.5">
+                                        {list.map((m, i) => {
+                                            const t = tests[m];
+                                            return (
+                                                <li key={m} className="flex flex-wrap items-center gap-2 bg-white border border-violet-100 rounded-xl px-3 py-2">
+                                                    <span className="w-5 text-xs font-bold text-violet-600 text-center">{i + 1}</span>
+                                                    <span className="flex-1 min-w-[140px] text-sm font-mono text-gray-800 break-all">{m}</span>
+                                                    {t && !t.busy && (
+                                                        <span className={`text-[11px] font-bold ${t.ok ? 'text-green-700' : 'text-rose-600'}`} title={t.error || t.sample || ''}>
+                                                            {t.ok ? `응답 ${(t.ms / 1000).toFixed(1)}초` : '응답 실패'}
+                                                        </span>
+                                                    )}
+                                                    <span className="flex items-center gap-1">
+                                                        <button onClick={() => test(m)} disabled={t && t.busy} className="text-[11px] font-bold text-violet-700 bg-violet-50 hover:bg-violet-100 px-2 py-1 rounded-lg disabled:opacity-50">{t && t.busy ? '테스트 중…' : '테스트'}</button>
+                                                        <button onClick={() => move(i, -1)} disabled={i === 0} title="위로" aria-label={`${m} 위로`} className="text-xs px-2 py-1 rounded-lg bg-gray-100 hover:bg-gray-200 disabled:opacity-30">▲</button>
+                                                        <button onClick={() => move(i, 1)} disabled={i === list.length - 1} title="아래로" aria-label={`${m} 아래로`} className="text-xs px-2 py-1 rounded-lg bg-gray-100 hover:bg-gray-200 disabled:opacity-30">▼</button>
+                                                        <button onClick={() => remove(i)} disabled={list.length <= 1} title="빼기" aria-label={`${m} 빼기`} className="text-xs px-2 py-1 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 disabled:opacity-30"><X size={12} /></button>
+                                                    </span>
+                                                    {t && !t.busy && !t.ok && t.error && <p className="w-full text-[11px] text-rose-600 break-all pl-7">{t.error}</p>}
+                                                </li>
+                                            );
+                                        })}
+                                    </ol>
+                                    <div className="flex gap-2">
+                                        <input
+                                            list="gemini-model-options" value={newModel} onChange={e => setNewModel(e.target.value)}
+                                            onKeyDown={e => { if (e.key === 'Enter') add(); }}
+                                            placeholder={data.available.length ? '모델 고르기 또는 이름 입력' : '모델 이름 입력 (예: gemini-3.8-flash)'}
+                                            className="flex-1 min-w-0 bg-white border border-gray-200 rounded-xl px-3 py-2 text-sm font-mono outline-none focus:border-violet-400"
+                                        />
+                                        <datalist id="gemini-model-options">
+                                            {textModels.filter(m => !list.includes(m.name)).map(m => <option key={m.name} value={m.name}>{m.label}</option>)}
+                                        </datalist>
+                                        <button onClick={add} disabled={!newModel.trim() || list.length >= 5} className="shrink-0 text-xs font-bold text-violet-700 bg-white border border-violet-200 hover:bg-violet-50 px-3 py-2 rounded-xl disabled:opacity-40">추가</button>
+                                    </div>
+                                    <p className="text-[11px] text-gray-400">
+                                        {textModels.length ? `이 API 키로 쓸 수 있는 글쓰기용 모델 ${textModels.length}개를 목록에서 고를 수 있습니다(음성·이미지 전용 모델은 뺐습니다). ` : ''}
+                                        저장 전에 '테스트'로 응답 여부와 시간을 확인해 보세요. 실제 추천은 출력이 길어 테스트보다 오래 걸립니다.
+                                    </p>
+                                    {list.some(m => tests[m] && !tests[m].busy && tests[m].ok === false) && (
+                                        <p className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                                            테스트에 실패한 모델이 들어 있습니다: {list.filter(m => tests[m] && tests[m].ok === false).join(', ')}. 그대로 저장하면 그 모델이 실패할 때마다 다음 모델로 넘어가느라 추천이 더 늦어집니다.
+                                        </p>
+                                    )}
+                                    {error && <p className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{error}</p>}
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span className="text-[11px] text-gray-400">
+                                            {data.customized ? '관리자 설정 사용 중' : '기본값 사용 중'}{data.updated ? ` · 마지막 변경 ${data.updated}` : ''}
+                                        </span>
+                                        <span className="flex gap-1.5">
+                                            {(data.customized || JSON.stringify(list) !== JSON.stringify(data.defaults)) && (
+                                                <button onClick={() => save(data.defaults)} disabled={busy} className="text-xs font-bold text-gray-600 bg-white border border-gray-200 hover:bg-gray-50 px-3 py-2 rounded-xl disabled:opacity-40">기본값으로</button>
+                                            )}
+                                            <button onClick={() => save(list)} disabled={busy || !dirty} className="text-xs font-bold text-white bg-violet-600 hover:bg-violet-700 px-4 py-2 rounded-xl disabled:opacity-40">{busy ? '저장 중…' : '저장'}</button>
+                                        </span>
+                                    </div>
+                                </>
+                            )}
+                            {!data && error && <p className="text-xs font-bold text-rose-600">{error}</p>}
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
         // 👤 [추가] 계정 창: 내 비밀번호 변경 + 로그아웃 + (관리자) 사용자 추가·관리
         const AccountModal = ({ auth, onClose, onLogout, onAuthExpired, showToast, onPendingChange, onOpenTitleImport }) => {
             const isAdmin = auth.role === '관리자';
@@ -813,6 +941,7 @@
                                             <ArrowRight size={16} className="text-green-600 shrink-0" />
                                         </button>
                                     )}
+                                    <ModelPriorityPanel call={call} showToast={showToast} />
                                     <div className="flex items-center justify-between">
                                         <h4 className="text-sm font-bold text-gray-800">사용자 관리</h4>
                                         <span className="text-[11px] text-gray-400">{members.length}명</span>
