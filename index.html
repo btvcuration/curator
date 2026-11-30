@@ -2724,8 +2724,11 @@
                 const currentList = listSnapshot.map((it, i) => {
                     const key = `#${i + 1}`;
                     keyToId.set(key, it.id);
+                    const ss = String(it.serviceStart || '');   // yyyyMMddHHmmss → yyyy-MM-dd (정렬 요청용)
                     return {
                         key, title: it.title, aiTitle: it.aiTargetTitle || '', metaType: it.metaType || '',
+                        subCategory: it.subCategory || '',
+                        serviceStart: /^\d{8}/.test(ss) && ss !== '0' ? `${ss.slice(0, 4)}-${ss.slice(4, 6)}-${ss.slice(6, 8)}` : '',
                         manual: !!(it.isManualAdd || it.isManual), hero: !!it.isHero
                     };
                 });
@@ -2758,8 +2761,26 @@
                         .map(it => ({ ...it, isRefineAdd: true }));
                     const visibleAdded = hasActiveFilters ? added.filter(passesActiveFilters) : added;
 
-                    setResults(prev => [...prev.filter(it => !removeIds.has(it.id)), ...visibleAdded]);
-                    setOriginalResults(prev => [...prev.filter(it => !removeIds.has(it.id)), ...added]);
+                    // 3) 순서: AI가 준 key("#3")·추가분("+1")대로 앞에 세우고, 언급 안 된 항목은 원래 순서대로 뒤에
+                    const addKeyToId = new Map();
+                    addRecs.forEach((r, i) => {
+                        const hit = added.find(it => it.aiTargetTitle === r.rawTitle);
+                        if (hit) { addKeyToId.set(`+${i + 1}`, hit.id); return; }
+                        // 이미 리스트에 있던 작품이라 추가를 건너뛴 경우: 그 기존 항목을 AI가 말한 자리로
+                        const m = matched.find(it => it.aiTargetTitle === r.rawTitle);
+                        const k = baseKey(m ? m.title : r.rawTitle);
+                        const existing = kept.find(it => baseKey(it.title) === k);
+                        if (existing) addKeyToId.set(`+${i + 1}`, existing.id);
+                    });
+                    const orderIds = [...new Set((json.order || []).map(k => keyToId.get(k) || addKeyToId.get(k)).filter(id => id && !removeIds.has(id)))];
+                    const rank = new Map(orderIds.map((id, i) => [id, i]));
+                    const applyOrder = (arr) => orderIds.length === 0 ? arr : [
+                        ...arr.filter(it => rank.has(it.id)).sort((a, b) => rank.get(a.id) - rank.get(b.id)),
+                        ...arr.filter(it => !rank.has(it.id))
+                    ];
+
+                    setResults(prev => applyOrder([...prev.filter(it => !removeIds.has(it.id)), ...visibleAdded]));
+                    setOriginalResults(prev => applyOrder([...prev.filter(it => !removeIds.has(it.id)), ...added]));
                     setSelectedItems(prev => new Set([...prev].filter(id => !removeIds.has(id))));
                     setUnmatchedRecs(unmatched);
                     if (json.strategy) setStrategy(json.strategy);
@@ -2767,10 +2788,10 @@
                     setAiSuggestions(Array.isArray(json.suggestions) ? json.suggestions : []);
 
                     const hidden = added.length - visibleAdded.length;
-                    const summary = `${json.reply} (추가 ${added.length}건${hidden ? `, 필터로 ${hidden}건 숨김` : ''} · 제거 ${removeIds.size}건${unmatched.length ? ` · B tv에서 못 찾음 ${unmatched.length}건` : ''})`;
+                    const summary = `${json.reply} (추가 ${added.length}건${hidden ? `, 필터로 ${hidden}건 숨김` : ''} · 제거 ${removeIds.size}건${orderIds.length ? ' · 순서 변경' : ''}${unmatched.length ? ` · B tv에서 못 찾음 ${unmatched.length}건` : ''})`;
                     setChatTurns(prev => [...prev, { role: 'user', text: instruction }, { role: 'model', text: summary }]);
                     setRefineText("");
-                    showToast(`💬 추가 ${added.length}건 · 제거 ${removeIds.size}건 반영`);
+                    showToast(`💬 추가 ${added.length}건 · 제거 ${removeIds.size}건${orderIds.length ? ' · 순서 변경' : ''} 반영`);
                 } catch (e) {
                     console.error("Refine Error:", e);
                     showToast("⚠️ 수정 요청 실패: " + e.message);
