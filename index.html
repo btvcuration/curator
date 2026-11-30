@@ -542,6 +542,35 @@
             const [pw, setPw] = useState("");
             const [error, setError] = useState("");
             const [busy, setBusy] = useState(false);
+            // 🙋 [추가] 계정 신청 (관리자 승인 후 로그인)
+            const [mode, setMode] = useState("login");   // login | signup
+            const [notice, setNotice] = useState("");
+            const [su, setSu] = useState({ id: "", name: "", password: "", confirm: "", note: "" });
+
+            const submitSignup = async (e) => {
+                e.preventDefault();
+                if (busy) return;
+                if (!/^[A-Za-z0-9._@-]{2,40}$/.test(su.id.trim())) { setError('아이디는 영문·숫자·._@- 로 2~40자여야 합니다.'); return; }
+                if (su.password.length < 6) { setError('비밀번호는 6자 이상이어야 합니다.'); return; }
+                if (su.password !== su.confirm) { setError('비밀번호 확인이 일치하지 않습니다.'); return; }
+                setBusy(true);
+                setError("");
+                try {
+                    const j = await gasPost({ mode: 'signup', id: su.id.trim(), name: su.name.trim(), password: su.password, note: su.note.trim() });
+                    if (j.status !== 'success') throw new Error(j.message || '신청에 실패했습니다.');
+                    setId(su.id.trim());
+                    setPw("");
+                    setSu({ id: "", name: "", password: "", confirm: "", note: "" });
+                    setNotice('계정 신청을 보냈습니다. 관리자가 승인하면 이 아이디로 로그인할 수 있습니다.');
+                    setMode("login");
+                } catch (err) {
+                    setError(err.message || '신청에 실패했습니다.');
+                } finally {
+                    setBusy(false);
+                }
+            };
+            const switchMode = (m) => { setMode(m); setError(""); setNotice(""); };
+            const fieldCls = "w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100";
 
             const submit = async (e) => {
                 e.preventDefault();
@@ -559,6 +588,39 @@
                     setBusy(false);
                 }
             };
+
+            if (mode === "signup") {
+                return (
+                    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6 font-sans">
+                        <form onSubmit={submitSignup} className="bg-white w-full max-w-sm rounded-3xl shadow-xl border border-slate-100 p-8 space-y-5">
+                            <div className="flex items-center gap-3">
+                                <div className="w-11 h-11 bg-blue-600 rounded-xl flex items-center justify-center text-white shadow-md shadow-blue-200">
+                                    <UserPlus size={22} />
+                                </div>
+                                <div>
+                                    <h1 className="font-bold text-xl tracking-tight leading-none">계정 신청</h1>
+                                    <span className="text-[11px] text-gray-400 font-medium">관리자가 승인하면 로그인할 수 있습니다</span>
+                                </div>
+                            </div>
+                            <div className="space-y-3">
+                                <input type="text" value={su.id} onChange={e => setSu({ ...su, id: e.target.value })} autoFocus autoComplete="username" placeholder="아이디 (영문·숫자)" className={fieldCls} />
+                                <input type="text" value={su.name} onChange={e => setSu({ ...su, name: e.target.value })} autoComplete="name" placeholder="이름 (이력에 표시)" className={fieldCls} />
+                                <input type="password" value={su.password} onChange={e => setSu({ ...su, password: e.target.value })} autoComplete="new-password" placeholder="비밀번호 (6자 이상)" className={fieldCls} />
+                                <input type="password" value={su.confirm} onChange={e => setSu({ ...su, confirm: e.target.value })} autoComplete="new-password" placeholder="비밀번호 확인" className={fieldCls} />
+                                <input type="text" value={su.note} onChange={e => setSu({ ...su, note: e.target.value })} maxLength={200} placeholder="소속·사용 목적 (선택, 관리자 확인용)" className={fieldCls} />
+                            </div>
+                            {error && <p className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{error}</p>}
+                            <button
+                                type="submit" disabled={busy || !su.id.trim() || !su.name.trim() || !su.password || !su.confirm}
+                                className="w-full py-3.5 bg-blue-600 text-white rounded-xl font-bold hover:bg-blue-700 disabled:opacity-50 transition-colors"
+                            >{busy ? '신청 중…' : '신청하기'}</button>
+                            <p className="text-[11px] text-gray-400 text-center">
+                                이미 계정이 있나요? <button type="button" onClick={() => switchMode("login")} className="font-bold text-blue-600 hover:underline">로그인</button>
+                            </p>
+                        </form>
+                    </div>
+                );
+            }
 
             return (
                 <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6 font-sans">
@@ -584,19 +646,22 @@
                                 className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                             />
                         </div>
+                        {notice && !error && <p className="text-xs font-bold text-green-700 bg-green-50 border border-green-100 rounded-lg px-3 py-2">{notice}</p>}
                         {error && <p className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{error}</p>}
                         <button
                             type="submit" disabled={busy || !id.trim() || !pw}
                             className="w-full py-3.5 bg-blue-600 text-white rounded-xl font-bold hover:bg-blue-700 disabled:opacity-50 transition-colors"
                         >{busy ? '확인 중…' : '로그인'}</button>
-                        <p className="text-[11px] text-gray-400 text-center">계정이 없으면 관리자에게 요청해 주세요.</p>
+                        <p className="text-[11px] text-gray-400 text-center">
+                            계정이 없나요? <button type="button" onClick={() => switchMode("signup")} className="font-bold text-blue-600 hover:underline">계정 신청</button>
+                        </p>
                     </form>
                 </div>
             );
         };
 
         // 👤 [추가] 계정 창: 내 비밀번호 변경 + 로그아웃 + (관리자) 사용자 추가·관리
-        const AccountModal = ({ auth, onClose, onLogout, onAuthExpired, showToast }) => {
+        const AccountModal = ({ auth, onClose, onLogout, onAuthExpired, showToast, onPendingChange, onOpenTitleImport }) => {
             const isAdmin = auth.role === '관리자';
             const [pwForm, setPwForm] = useState({ current: '', next: '', confirm: '' });
             const [pwBusy, setPwBusy] = useState(false);
@@ -677,6 +742,23 @@
             const inputCls = "w-full min-w-0 bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100";
             const isMe = (u) => u.id.toLowerCase() === String(auth.id).toLowerCase();
 
+            // 🙋 [추가] 본인 신청(승인 대기)과 기존 사용자를 나눠서 표시
+            const pending = users.filter(u => u.status === 'pending');
+            const members = users.filter(u => u.status !== 'pending');
+            useEffect(() => { if (isAdmin && !listLoading && onPendingChange) onPendingChange(pending.length); }, [pending.length, listLoading]);
+
+            const rejectSignup = async (u) => {
+                if (!window.confirm(`'${u.name}(${u.id})'의 계정 신청을 거절할까요? 신청 내용이 지워지고, 같은 아이디로 다시 신청할 수 있습니다.`)) return;
+                setRowBusy(u.id);
+                setError('');
+                try {
+                    const j = await call({ mode: 'user_reject', id: u.id });
+                    setUsers(j.users || []);
+                    showToast(`'${u.name}' 신청을 거절했습니다.`);
+                } catch (err) { setError(err.message); }
+                finally { setRowBusy(''); }
+            };
+
             return (
                 <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in" onClick={(e) => e.target === e.currentTarget && onClose()}>
                     <div className={`bg-white w-full ${isAdmin ? 'max-w-2xl' : 'max-w-sm'} max-h-[90vh] overflow-y-auto rounded-3xl shadow-2xl animate-slide-up`}>
@@ -719,10 +801,47 @@
                             {/* 사용자 관리 (관리자) */}
                             {isAdmin && (
                                 <div className="space-y-3 pt-5 border-t border-gray-100">
+                                    {onOpenTitleImport && (
+                                        <button onClick={onOpenTitleImport} className="w-full flex items-center justify-between gap-2 rounded-2xl border border-green-200 bg-green-50/60 hover:bg-green-50 px-4 py-3 text-left transition-colors">
+                                            <span className="flex items-center gap-2">
+                                                <Database size={16} className="text-green-600" />
+                                                <span>
+                                                    <span className="block text-sm font-bold text-gray-800">편성타이틀 업데이트</span>
+                                                    <span className="block text-[11px] text-gray-500">엑셀·CSV 파일이나 복사한 표로 시트를 추가·갱신하거나 전체 교체</span>
+                                                </span>
+                                            </span>
+                                            <ArrowRight size={16} className="text-green-600 shrink-0" />
+                                        </button>
+                                    )}
                                     <div className="flex items-center justify-between">
                                         <h4 className="text-sm font-bold text-gray-800">사용자 관리</h4>
-                                        <span className="text-[11px] text-gray-400">{users.length}명</span>
+                                        <span className="text-[11px] text-gray-400">{members.length}명</span>
                                     </div>
+
+                                    {/* 🙋 승인 대기 */}
+                                    {pending.length > 0 && (
+                                        <div className="rounded-2xl bg-amber-50/70 border border-amber-200 p-3 space-y-2">
+                                            <span className="flex items-center gap-1.5 text-xs font-bold text-amber-800">
+                                                <AlertTriangle size={13} className="text-amber-500" /> 승인 대기 {pending.length}건
+                                            </span>
+                                            {pending.map(u => (
+                                                <div key={u.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 bg-white border border-amber-100 rounded-xl px-3 py-2">
+                                                    <div className="flex-1 min-w-[160px]">
+                                                        <div className="flex items-center gap-1.5">
+                                                            <span className="text-sm font-bold text-gray-800">{u.name}</span>
+                                                            <span className="text-[11px] text-gray-400 font-mono">{u.id}</span>
+                                                        </div>
+                                                        {u.note && <p className="text-[11px] text-gray-600 break-all">{u.note}</p>}
+                                                        <span className="text-[11px] text-gray-300">신청 {u.requestedAt ? u.requestedAt.slice(0, 16) : '-'}</span>
+                                                    </div>
+                                                    <div className="flex items-center gap-1">
+                                                        <button disabled={rowBusy === u.id} onClick={() => updateUser(u.id, { active: true }, `✅ '${u.name}' 계정을 승인했습니다.`)} className="text-[11px] font-bold text-white bg-blue-600 hover:bg-blue-700 px-3 py-1.5 rounded-lg disabled:opacity-40">승인</button>
+                                                        <button disabled={rowBusy === u.id} onClick={() => rejectSignup(u)} className="text-[11px] font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 px-3 py-1.5 rounded-lg disabled:opacity-40">거절</button>
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
 
                                     {/* 새 사용자 */}
                                     <form onSubmit={addUser} className="rounded-2xl bg-blue-50/50 border border-blue-100 p-3 space-y-2">
@@ -751,7 +870,7 @@
                                         <p className="text-xs text-gray-400 py-4 text-center">불러오는 중…</p>
                                     ) : (
                                         <div className="divide-y divide-gray-100 border border-gray-100 rounded-2xl">
-                                            {users.map(u => (
+                                            {members.map(u => (
                                                 <div key={u.id} className={`px-3 py-2.5 ${u.active ? '' : 'bg-gray-50'}`}>
                                                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
                                                         <div className="flex-1 min-w-[140px]">
@@ -786,13 +905,524 @@
                                                     )}
                                                 </div>
                                             ))}
-                                            {users.length === 0 && <p className="text-xs text-gray-400 py-4 text-center">사용자가 없습니다.</p>}
+                                            {members.length === 0 && <p className="text-xs text-gray-400 py-4 text-center">사용자가 없습니다.</p>}
                                         </div>
                                     )}
                                 </div>
                             )}
                         </div>
                     </div>
+                </div>
+            );
+        };
+
+        // =====================================================================
+        // 📦 [추가] 편성타이틀 업데이트 (관리자): 파일 첨부·붙여넣기 → 열 맞추기 → 검증 → 반영
+        // =====================================================================
+        const TITLE_CHUNK_ROWS = 2000;
+        const normHeader = (s) => String(s == null ? '' : s).replace(/[ⁿ\s_()\[\]·.\-/]/g, '').toLowerCase();
+        // 편성타이틀 열(머리글 정리값) → 다른 파일에서 쓰일 법한 이름들
+        const TITLE_ALIASES = {
+            '카테고리구분메타': ['카테고리구분', '카테고리', '대분류'],
+            '서브카테고리구분메타': ['서브카테고리구분', '서브카테고리', '중분류'],
+            '시리즈id': ['시리즈명', '시리즈타이틀', '타이틀', '타이틀명', '제목', '콘텐츠명', '작품명', 'title'],
+            '콘텐츠메타유형': ['메타유형', '콘텐츠유형'],
+            '계약처명시리즈': ['계약처명', '계약처', 'cp명', 'cp'],
+            '시리즈유형': [],
+            '영상유형': ['영상유형코드'],
+            '서비스시작일시': ['서비스시작일', '서비스개시일시', '서비스개시일', '시작일시', '편성시작일'],
+            'ppv판매가격': ['판매가격', 'ppv가격', '가격'],
+            '콘텐츠상품명': ['상품명'],
+            'n스크린여부': ['n스크린', 'nscreen'],
+            '이미지경로': ['포스터경로'],
+            '이미지시스템파일명': ['이미지파일명', '포스터파일명'],
+        };
+        const isCsId = (v) => /^CS\d{3,}$/i.test(String(v == null ? '' : v).trim());
+
+        /** 시트 머리글 → 화면에 보일 열 정보 (빈 머리글은 이름을 붙여 줌) */
+        const buildTitleTargets = (headers, idCol) => headers.map((h, idx) => {
+            const clean = String(h || '').replace(/ⁿ/g, '').trim();
+            let label = clean;
+            if (idx === idCol) label = '시리즈ID (CS…)';
+            else if (idx === idCol - 1) label = '타이틀 (시리즈명)';
+            else if (!clean) label = `${String(headers[idx - 1] || '').replace(/ⁿ/g, '').trim()} 이름`;
+            return { idx, header: String(h || ''), key: normHeader(h), label, required: idx === idCol || idx === idCol - 1 };
+        });
+
+        /** 맨 위 15줄 중 편성타이틀 머리글과 가장 많이 겹치는 줄을 머리글로 (없으면 -1 = 머리글 없음) */
+        const detectHeaderRow = (rows, targets) => {
+            const known = new Set();
+            targets.forEach(t => { if (t.key) known.add(t.key); (TITLE_ALIASES[t.key] || []).forEach(a => known.add(normHeader(a))); });
+            let best = -1, bestScore = 1;
+            rows.slice(0, 15).forEach((r, i) => {
+                const score = (r || []).filter(c => known.has(normHeader(c))).length;
+                if (score > bestScore) { best = i; bestScore = score; }
+            });
+            return best;
+        };
+
+        /** 원본 열 → 편성타이틀 열 자동 맞추기. 결과: 대상 열 순서대로 원본 열 번호(-1 = 비움) */
+        const autoMapTitleColumns = (srcHeaders, sample, targets, idCol) => {
+            const width = Math.max(srcHeaders.length, ...sample.map(r => r.length), 0);
+            const map = targets.map(() => -1);
+            const used = new Set();
+            const take = (ti, si) => { map[ti] = si; used.add(si); };
+
+            // 1) 시리즈ID: 값이 CS… 인 열 (머리글과 무관)
+            let idSrc = -1, idBest = 0.5;
+            for (let c = 0; c < width; c++) {
+                const vals = sample.map(r => r[c]).filter(v => v !== '' && v != null);
+                if (!vals.length) continue;
+                const ratio = vals.filter(isCsId).length / vals.length;
+                if (ratio > idBest) { idBest = ratio; idSrc = c; }
+            }
+            if (idSrc >= 0) take(idCol, idSrc);
+
+            // 2) 머리글 이름이 같은 열 → 3) 별칭 → 4) 포함 관계
+            const srcKeys = srcHeaders.map(normHeader);
+            const pass = (match) => targets.forEach((t, ti) => {
+                if (map[ti] !== -1 || !t.key) return;
+                const si = srcKeys.findIndex((k, i) => k && !used.has(i) && match(t, k));
+                if (si >= 0) take(ti, si);
+            });
+            pass((t, k) => k === t.key);
+            pass((t, k) => (TITLE_ALIASES[t.key] || []).some(a => normHeader(a) === k));
+            pass((t, k) => k.length >= 3 && t.key.length >= 3 && (k.includes(t.key) || t.key.includes(k)));
+
+            // 5) 머리글이 빈 열(병합 머리글의 오른쪽 칸): 왼쪽 열이 맞춰졌고 원본도 바로 오른쪽이 빈 머리글이면
+            targets.forEach((t, ti) => {
+                if (map[ti] !== -1 || t.key || ti === 0) return;
+                const left = map[ti - 1];
+                if (left >= 0 && !used.has(left + 1) && left + 1 < width && !srcKeys[left + 1]) take(ti, left + 1);
+            });
+            // 6) 타이틀이 비었으면 시리즈ID 바로 왼쪽 글자 열
+            const titleTi = idCol - 1;
+            if (map[titleTi] === -1 && idSrc > 0 && !used.has(idSrc - 1)) take(titleTi, idSrc - 1);
+            // 7) 머리글 없이 열 수·순서가 편성타이틀과 같으면 순서대로
+            if (srcKeys.every(k => !k) && width === targets.length) targets.forEach((t, ti) => { if (map[ti] === -1 && !used.has(ti)) take(ti, ti); });
+            return map;
+        };
+
+        const pad2 = (n) => String(n).padStart(2, '0');
+        const formatKeyAsDate = (key) => {
+            const s = String(key).padEnd(14, '0');
+            return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)} ${s.slice(8, 10)}:${s.slice(10, 12)}:${s.slice(12, 14)}`;
+        };
+        /** 서비스시작일시 → "yyyy-MM-dd HH:mm:ss" (해석이 안 되면 원래 값) */
+        const normalizeServiceStart = (v) => {
+            if (v === null || v === undefined || v === '') return '';
+            if (v instanceof Date) return isNaN(v.getTime()) ? '' : `${v.getFullYear()}-${pad2(v.getMonth() + 1)}-${pad2(v.getDate())} ${pad2(v.getHours())}:${pad2(v.getMinutes())}:${pad2(v.getSeconds())}`;
+            const key = parseServiceStartKey(v);
+            return key ? formatKeyAsDate(key) : String(v).trim();
+        };
+
+        /** 원본 줄 → 편성타이틀 형식 줄 + 오류 */
+        const convertTitleRows = (dataRows, map, targets, idCol) => {
+            const out = [], errors = [];
+            const dateTi = targets.findIndex(t => t.key === '서비스시작일시');
+            const priceTi = targets.findIndex(t => t.key === 'ppv판매가격');
+            dataRows.forEach((r, i) => {
+                if (!r || r.every(v => v === '' || v == null)) return;
+                const row = map.map((si, ti) => {
+                    let v = si >= 0 ? r[si] : '';
+                    if (v === null || v === undefined) v = '';
+                    if (ti === idCol) return String(v).trim().toUpperCase();
+                    if (ti === dateTi) return normalizeServiceStart(v);
+                    if (ti === priceTi && typeof v === 'string' && v.trim()) { const n = parseInt(v.replace(/[^0-9]/g, ''), 10); return isNaN(n) ? '' : n; }
+                    if (v instanceof Date) return normalizeServiceStart(v);
+                    return typeof v === 'string' ? v.trim() : v;
+                });
+                const problems = [];
+                if (!isCsId(row[idCol])) problems.push(row[idCol] ? `시리즈ID 형식 이상(${row[idCol]})` : '시리즈ID 없음');
+                if (!String(row[idCol - 1]).trim()) problems.push('타이틀 없음');
+                if (problems.length) errors.push({ line: i + 1, reason: problems.join(', '), preview: String(row[idCol - 1] || r.filter(Boolean).slice(0, 2).join(' / ')).slice(0, 40) });
+                else out.push(row);
+            });
+            return { rows: out, errors };
+        };
+
+        /** 파일 → { sheets: { 이름: 2차원 배열 } } (CSV는 UTF-8 아니면 EUC-KR로 다시 읽음) */
+        const readTitleFile = async (file) => {
+            const buf = await file.arrayBuffer();
+            if (/\.(csv|txt|tsv)$/i.test(file.name)) {
+                let text;
+                try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); }
+                catch (e) { text = new TextDecoder('euc-kr').decode(buf); }
+                return { sheets: { [file.name]: parsePastedTable(text) } };
+            }
+            const wb = XLSX.read(buf, { type: 'array', cellDates: true });
+            const sheets = {};
+            wb.SheetNames.forEach(n => { sheets[n] = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: '', raw: true, blankrows: false }); });
+            return { sheets };
+        };
+        /** 붙여넣기·CSV 텍스트 → 2차원 배열 (엑셀에서 복사한 표는 탭 구분) */
+        const parsePastedTable = (text) => {
+            const t = String(text || '').replace(/^﻿/, '');
+            const firstLine = t.split(/\r?\n/, 1)[0] || '';
+            const wb = XLSX.read(t, { type: 'string', raw: true, FS: firstLine.includes('\t') ? '\t' : ',' });
+            return XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '', raw: true, blankrows: false });
+        };
+
+        const TitleImportView = ({ auth, dbData, onClose, onAuthExpired, showToast, onReloadDb }) => {
+            const [schema, setSchema] = useState(null);
+            const [schemaError, setSchemaError] = useState('');
+            const [inputTab, setInputTab] = useState('file');
+            const [pasteText, setPasteText] = useState('');
+            const [source, setSource] = useState(null);       // { name, sheets }
+            const [sheetName, setSheetName] = useState('');
+            const [headerRow, setHeaderRow] = useState(-1);
+            const [mapping, setMapping] = useState([]);
+            const [autoMapping, setAutoMapping] = useState([]);
+            const [importMode, setImportMode] = useState('upsert');
+            const [shrinkOk, setShrinkOk] = useState(false);
+            const [run, setRun] = useState(null);             // { step, sent, total, error, result }
+            const [dragOver, setDragOver] = useState(false);
+            const fileRef = useRef(null);
+
+            const call = async (body) => {
+                const j = await gasPost({ ...body, token: auth.token });
+                if (j.code === 'AUTH') { onAuthExpired(); throw new Error(j.message); }
+                if (j.status !== 'success') { const e = new Error(j.message || '요청 실패'); e.code = j.code; e.server = true; throw e; }
+                return j;
+            };
+
+            // 반영 응답이 끊겨도(시간 초과 등) 서버에서는 끝났을 수 있으므로, 결과를 몇 분간 다시 물어봄
+            const waitForApply = async (sessionId) => {
+                for (let i = 0; i < 30; i++) {
+                    await new Promise(r => setTimeout(r, 10000));
+                    try {
+                        const s = await call({ mode: 'title_import_status', sessionId });
+                        if (s.state === 'done') return s;
+                        if (s.state === 'unknown') break;
+                    } catch (e) { if (e.server) break; }
+                }
+                return null;
+            };
+
+            useEffect(() => {
+                call({ mode: 'title_schema' }).then(setSchema).catch(e => setSchemaError(e.message));
+            }, []);
+
+            const targets = useMemo(() => schema ? buildTitleTargets(schema.headers, schema.idCol) : [], [schema]);
+            const rawRows = (source && source.sheets[sheetName]) || [];
+            const srcHeaders = headerRow >= 0 ? (rawRows[headerRow] || []).map(String) : [];
+            const dataRows = headerRow >= 0 ? rawRows.slice(headerRow + 1) : rawRows;
+            const srcWidth = Math.max(srcHeaders.length, ...rawRows.slice(0, 50).map(r => r.length), 0);
+            const colName = (c) => {
+                const letter = c < 26 ? String.fromCharCode(65 + c) : 'A' + String.fromCharCode(65 + c - 26);
+                const h = String(srcHeaders[c] || '').replace(/ⁿ/g, '').trim();
+                return `${letter}열${h ? ' · ' + h : ''}`;
+            };
+
+            // 원본·시트·머리글 줄이 바뀌면 다시 자동 맞춤
+            const applyAuto = (rows, hr) => {
+                const hdr = hr >= 0 ? (rows[hr] || []).map(String) : [];
+                const sample = (hr >= 0 ? rows.slice(hr + 1) : rows).slice(0, 300);
+                const m = autoMapTitleColumns(hdr, sample, targets, schema.idCol);
+                setMapping(m); setAutoMapping(m);
+            };
+            const loadSource = (src) => {
+                const names = Object.keys(src.sheets);
+                const name = names.reduce((a, b) => (src.sheets[b].length > src.sheets[a].length ? b : a), names[0]);
+                setSource(src); setSheetName(name); setRun(null); setShrinkOk(false);
+                setImportMode('upsert');   // 새 자료마다 안전한 쪽(추가·갱신)으로 되돌림
+                const hr = detectHeaderRow(src.sheets[name], targets);
+                setHeaderRow(hr);
+                applyAuto(src.sheets[name], hr);
+            };
+            const onFile = async (file) => {
+                if (!file) return;
+                try { loadSource({ name: file.name, ...(await readTitleFile(file)) }); }
+                catch (e) { showToast(`⚠️ 파일을 읽지 못했습니다: ${e.message}`); }
+            };
+            const onPasteRead = () => {
+                if (!pasteText.trim()) return;
+                loadSource({ name: '붙여넣기', sheets: { '붙여넣기': parsePastedTable(pasteText) } });
+            };
+
+            const converted = useMemo(() => (schema && source && mapping.length) ? convertTitleRows(dataRows, mapping, targets, schema.idCol) : { rows: [], errors: [] }, [schema, source, sheetName, headerRow, mapping]);
+            const diff = useMemo(() => {
+                const dbIds = new Set((dbData || []).map(d => String(d.id).toUpperCase()));
+                const inIds = new Set(converted.rows.map(r => r[schema ? schema.idCol : 3]));
+                const added = [...inIds].filter(id => !dbIds.has(id)).length;
+                return { ids: inIds.size, added, updated: inIds.size - added, removed: [...dbIds].filter(id => /^CS/.test(id) && !inIds.has(id)).length, dbIds: dbIds.size };
+            }, [converted, dbData]);
+            const bigShrink = importMode === 'replace' && schema && converted.rows.length < schema.rowCount * 0.5;
+            const missingRequired = targets.filter(t => t.required && mapping[t.idx] === -1);
+            const canApply = schema && converted.rows.length > 0 && missingRequired.length === 0 && (!bigShrink || shrinkOk) && !(run && !run.error);   // 반영이 끝나면 새 자료를 넣어야 다시 가능
+
+            const startImport = async () => {
+                const rows = converted.rows;
+                const total = rows.length;
+                let sessionId = '';
+                const step = (s, extra = {}) => setRun(prev => ({ ...(prev || {}), step: s, ...extra }));
+                setRun({ step: 'start', sent: 0, total });
+                try {
+                    sessionId = (await call({ mode: 'title_import_start' })).sessionId;
+                    step('upload');
+                    for (let i = 0; i < total; i += TITLE_CHUNK_ROWS) {
+                        const part = rows.slice(i, i + TITLE_CHUNK_ROWS);
+                        let tries = 0;
+                        while (true) {
+                            try { await call({ mode: 'title_import_chunk', sessionId, offset: i, rows: part }); break; }
+                            catch (e) { if (++tries >= 3 || e.code) throw e; await new Promise(r => setTimeout(r, 1500 * tries)); }
+                        }
+                        step('upload', { sent: Math.min(i + TITLE_CHUNK_ROWS, total) });
+                    }
+                    step('backup');
+                    const bk = await call({ mode: 'title_import_backup', sessionId });
+                    step('apply', { backup: bk.backup });
+                    let ap;
+                    try {
+                        ap = await call({ mode: 'title_import_apply', sessionId, expectedRows: total, importMode, force: importMode === 'replace' && shrinkOk, fileName: source.name + (Object.keys(source.sheets).length > 1 ? ` (${sheetName})` : '') });
+                    } catch (e) {
+                        if (e.server) throw e;
+                        step('apply', { checking: true });
+                        const s = await waitForApply(sessionId);
+                        if (!s) { sessionId = ''; throw new Error('반영 결과를 확인하지 못했습니다. 잠시 뒤 편성타이틀 시트와 Title_Update_Log 시트를 확인해 주세요.'); }
+                        ap = s;
+                    }
+                    sessionId = '';
+                    step('export', { result: null, stats: ap.stats });
+                    let exportError = '';
+                    try { await call({ mode: 'title_export' }); } catch (e) { exportError = e.message; }
+                    setRun(prev => ({ ...prev, step: 'done', result: ap.stats, exportError }));
+                    showToast('✅ 편성타이틀을 업데이트했습니다.');
+                } catch (e) {
+                    if (sessionId) { try { await call({ mode: 'title_import_cancel', sessionId }); } catch (x) {} }
+                    setRun(prev => ({ ...(prev || {}), error: e.message }));
+                }
+            };
+
+            const STEPS = [
+                ['start', '준비'], ['upload', '올리기'], ['backup', '현재 시트 백업 (Drive)'], ['apply', '편성타이틀 반영'], ['export', 'Admin용 CSV 갱신'],
+            ];
+            const stepIndex = run ? (run.step === 'done' ? STEPS.length : STEPS.findIndex(s => s[0] === run.step)) : -1;
+            const busy = run && !run.error && run.step !== 'done';
+            const card = "bg-white rounded-2xl border border-gray-200 shadow-sm p-5";
+
+            return (
+                <div className="w-full max-w-[1200px] mx-auto px-4 sm:px-6 mt-8 space-y-5 animate-fade-in">
+                    <div className="flex items-start justify-between gap-3">
+                        <div>
+                            <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2"><Database size={20} className="text-green-600" /> 편성타이틀 업데이트</h2>
+                            <p className="text-xs text-gray-500 mt-1">
+                                엑셀·CSV 파일이나 복사한 표를 편성타이틀 시트 형식으로 맞춰서 반영합니다.
+                                {schema && <> 현재 시트 <b>{schema.rowCount.toLocaleString()}줄</b>.</>}
+                            </p>
+                        </div>
+                        <button onClick={onClose} disabled={busy} className="shrink-0 flex items-center gap-1 text-xs font-bold text-gray-600 bg-white border border-gray-200 hover:bg-gray-50 px-3 py-2 rounded-xl disabled:opacity-40"><X size={14} /> 닫기</button>
+                    </div>
+
+                    {schemaError && <p className="text-sm font-bold text-rose-600 bg-rose-50 border border-rose-100 rounded-xl px-4 py-3">{schemaError}</p>}
+                    {!schema && !schemaError && <p className="text-sm text-gray-400">편성타이틀 시트 정보를 불러오는 중…</p>}
+
+                    {schema && (
+                        <>
+                            {/* 1. 자료 넣기 */}
+                            <div className={card}>
+                                <div className="flex items-center justify-between gap-2 mb-3">
+                                    <h3 className="text-sm font-bold text-gray-800">1. 자료 넣기</h3>
+                                    <div className="flex bg-gray-100 rounded-lg p-0.5 text-xs font-bold">
+                                        {[['file', '파일 첨부'], ['paste', '붙여넣기']].map(([k, l]) => (
+                                            <button key={k} onClick={() => setInputTab(k)} disabled={busy} className={`px-3 py-1.5 rounded-md ${inputTab === k ? 'bg-white shadow-sm text-gray-900' : 'text-gray-500'}`}>{l}</button>
+                                        ))}
+                                    </div>
+                                </div>
+                                {inputTab === 'file' ? (
+                                    <div
+                                        onClick={() => !busy && fileRef.current && fileRef.current.click()}
+                                        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+                                        onDragLeave={() => setDragOver(false)}
+                                        onDrop={(e) => { e.preventDefault(); setDragOver(false); if (!busy) onFile(e.dataTransfer.files[0]); }}
+                                        className={`cursor-pointer rounded-xl border-2 border-dashed px-4 py-8 text-center transition-colors ${dragOver ? 'border-green-500 bg-green-50' : 'border-gray-200 hover:border-green-400 hover:bg-gray-50'}`}
+                                    >
+                                        <FileSpreadsheet size={28} className="mx-auto text-green-600 mb-2" />
+                                        <p className="text-sm font-bold text-gray-700">{source && source.name !== '붙여넣기' ? source.name : '엑셀(.xlsx, .xls) 또는 CSV 파일을 끌어다 놓거나 눌러서 고르세요'}</p>
+                                        <p className="text-[11px] text-gray-400 mt-1">열 이름·순서가 달라도 됩니다. 시리즈ID(CS…)와 타이틀만 있으면 일부 열만 있어도 됩니다.</p>
+                                        <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv,.txt,.tsv" className="hidden" onChange={(e) => { onFile(e.target.files[0]); e.target.value = ''; }} />
+                                    </div>
+                                ) : (
+                                    <div className="space-y-2">
+                                        <textarea value={pasteText} onChange={e => setPasteText(e.target.value)} disabled={busy} placeholder="엑셀에서 머리글 줄까지 포함해 범위를 복사(Ctrl+C)한 뒤 여기에 붙여넣으세요 (Ctrl+V)" className="w-full h-36 bg-gray-50 border border-gray-200 rounded-xl p-3 text-xs font-mono outline-none focus:border-green-500 resize-y" />
+                                        <div className="flex justify-end">
+                                            <button onClick={onPasteRead} disabled={busy || !pasteText.trim()} className="text-xs font-bold text-white bg-green-600 hover:bg-green-700 disabled:opacity-40 px-4 py-2 rounded-xl">표 읽기</button>
+                                        </div>
+                                    </div>
+                                )}
+                                {source && (
+                                    <div className="flex flex-wrap items-center gap-3 mt-3 text-xs text-gray-600">
+                                        {Object.keys(source.sheets).length > 1 && (
+                                            <label className="flex items-center gap-1.5">시트
+                                                <select value={sheetName} disabled={busy} onChange={e => { const n = e.target.value; setSheetName(n); const hr = detectHeaderRow(source.sheets[n], targets); setHeaderRow(hr); applyAuto(source.sheets[n], hr); }} className="border border-gray-200 rounded-lg px-2 py-1 bg-white">
+                                                    {Object.keys(source.sheets).map(n => <option key={n} value={n}>{n} ({source.sheets[n].length.toLocaleString()}줄)</option>)}
+                                                </select>
+                                            </label>
+                                        )}
+                                        <label className="flex items-center gap-1.5">머리글 줄
+                                            <select value={headerRow} disabled={busy} onChange={e => { const hr = Number(e.target.value); setHeaderRow(hr); applyAuto(rawRows, hr); }} className="border border-gray-200 rounded-lg px-2 py-1 bg-white">
+                                                <option value={-1}>없음 (첫 줄부터 자료)</option>
+                                                {rawRows.slice(0, 15).map((r, i) => <option key={i} value={i}>{i + 1}번째 줄 · {r.filter(Boolean).slice(0, 3).join(' / ').slice(0, 40)}</option>)}
+                                            </select>
+                                        </label>
+                                        <span className="text-gray-400">자료 {dataRows.length.toLocaleString()}줄</span>
+                                    </div>
+                                )}
+                            </div>
+
+                            {source && (
+                                <>
+                                    {/* 2. 열 맞추기 */}
+                                    <div className={card}>
+                                        <div className="flex items-center justify-between gap-2 mb-1">
+                                            <h3 className="text-sm font-bold text-gray-800">2. 열 맞추기</h3>
+                                            <button onClick={() => setMapping(autoMapping)} disabled={busy} className="text-[11px] font-bold text-gray-500 hover:text-gray-800">자동으로 다시 맞추기</button>
+                                        </div>
+                                        <p className="text-[11px] text-gray-400 mb-3">왼쪽은 편성타이틀 시트의 열, 오른쪽은 올린 자료의 열입니다. 비워 두면 그 칸은 빈 값으로 저장됩니다.</p>
+                                        <div className="grid sm:grid-cols-2 gap-x-5 gap-y-1.5">
+                                            {targets.map(t => {
+                                                const si = mapping[t.idx];
+                                                const sampleVal = si >= 0 ? (dataRows.find(r => r[si] !== '' && r[si] != null) || [])[si] : '';
+                                                return (
+                                                    <div key={t.idx} className="flex items-center gap-2 min-w-0">
+                                                        <span className={`w-36 shrink-0 text-xs truncate ${t.required ? 'font-bold text-gray-900' : 'text-gray-600'}`} title={t.header}>
+                                                            {t.label}{t.required && <span className="text-rose-500"> *</span>}
+                                                        </span>
+                                                        <select
+                                                            value={si} disabled={busy}
+                                                            onChange={e => { const v = Number(e.target.value); setMapping(m => m.map((x, i) => i === t.idx ? v : x)); }}
+                                                            className={`flex-1 min-w-0 text-xs border rounded-lg px-2 py-1.5 bg-white ${si === -1 ? (t.required ? 'border-rose-300 text-rose-500' : 'border-gray-200 text-gray-400') : 'border-gray-200 text-gray-800'}`}
+                                                        >
+                                                            <option value={-1}>— 비움 —</option>
+                                                            {Array.from({ length: srcWidth }, (_, c) => <option key={c} value={c}>{colName(c)}</option>)}
+                                                        </select>
+                                                        <span className="w-24 shrink-0 text-[10px] text-gray-400 truncate" title={String(sampleVal instanceof Date ? normalizeServiceStart(sampleVal) : sampleVal)}>{String(sampleVal instanceof Date ? normalizeServiceStart(sampleVal) : sampleVal)}</span>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+
+                                    {/* 3. 확인 */}
+                                    <div className={card}>
+                                        <h3 className="text-sm font-bold text-gray-800 mb-3">3. 확인</h3>
+                                        {missingRequired.length > 0 && <p className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2 mb-3">필수 열을 맞춰 주세요: {missingRequired.map(t => t.label).join(', ')}</p>}
+                                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-3">
+                                            {[
+                                                ['올릴 줄', converted.rows.length, 'text-gray-900'],
+                                                ['새 시리즈ID', diff.added, 'text-green-700'],
+                                                ['이미 있는 시리즈ID', diff.updated, 'text-blue-700'],
+                                                ['제외되는 줄 (오류)', converted.errors.length, converted.errors.length ? 'text-rose-600' : 'text-gray-400'],
+                                            ].map(([l, n, c]) => (
+                                                <div key={l} className="rounded-xl bg-gray-50 border border-gray-100 px-3 py-2">
+                                                    <div className="text-[11px] text-gray-500">{l}</div>
+                                                    <div className={`text-lg font-bold ${c}`}>{n.toLocaleString()}</div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                        <p className="text-[11px] text-gray-400 mb-3">새·기존 구분은 지금 화면에 불러온 DB({diff.dbIds.toLocaleString()}개 ID) 기준이라 시트와 조금 다를 수 있습니다. 정확한 결과는 반영 후 보여 드립니다.</p>
+                                        {converted.errors.length > 0 && (
+                                            <details className="mb-3 text-xs">
+                                                <summary className="cursor-pointer font-bold text-rose-600">제외되는 줄 보기 ({converted.errors.length.toLocaleString()})</summary>
+                                                <ul className="mt-2 max-h-40 overflow-y-auto space-y-0.5 text-gray-600">
+                                                    {converted.errors.slice(0, 100).map((e, i) => <li key={i}><span className="font-mono text-gray-400">자료 {e.line}줄</span> · {e.reason} · {e.preview}</li>)}
+                                                    {converted.errors.length > 100 && <li className="text-gray-400">외 {converted.errors.length - 100}줄</li>}
+                                                </ul>
+                                            </details>
+                                        )}
+                                        {converted.rows.length > 0 && (
+                                            <div className="overflow-x-auto border border-gray-100 rounded-xl">
+                                                <table className="text-[11px] whitespace-nowrap">
+                                                    <thead className="bg-gray-50 text-gray-500">
+                                                        <tr>{targets.map(t => <th key={t.idx} className="px-2 py-1.5 text-left font-bold">{t.label}</th>)}</tr>
+                                                    </thead>
+                                                    <tbody>
+                                                        {converted.rows.slice(0, 8).map((r, i) => (
+                                                            <tr key={i} className="border-t border-gray-100">{r.map((v, j) => <td key={j} className="px-2 py-1 max-w-[200px] truncate text-gray-700">{String(v)}</td>)}</tr>
+                                                        ))}
+                                                    </tbody>
+                                                </table>
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {/* 4. 반영 */}
+                                    <div className={card}>
+                                        <h3 className="text-sm font-bold text-gray-800 mb-3">4. 반영 방식</h3>
+                                        <div className="grid sm:grid-cols-2 gap-2 mb-3">
+                                            {[
+                                                ['upsert', '일부 추가·갱신', '새 시리즈ID는 맨 위에 추가하고, 이미 있는 ID는 그 줄만 새 값으로 바꿉니다(줄 수가 달라졌으면 기존 줄을 지우고 맨 위에). 나머지 줄은 건드리지 않습니다.'],
+                                                ['replace', '전체 교체', `편성타이틀 시트를 올린 자료로 통째로 바꿉니다. 올린 자료에 없는 ID 약 ${diff.removed.toLocaleString()}개가 빠집니다.`],
+                                            ].map(([k, l, d]) => (
+                                                <label key={k} className={`cursor-pointer rounded-xl border px-3 py-2.5 ${importMode === k ? (k === 'replace' ? 'border-rose-400 bg-rose-50/50' : 'border-green-500 bg-green-50/50') : 'border-gray-200'}`}>
+                                                    <div className="flex items-center gap-2">
+                                                        <input type="radio" name="importMode" checked={importMode === k} disabled={busy} onChange={() => { setImportMode(k); setShrinkOk(false); }} />
+                                                        <span className="text-sm font-bold text-gray-800">{l}</span>
+                                                    </div>
+                                                    <p className="text-[11px] text-gray-500 mt-1 pl-5">{d}</p>
+                                                </label>
+                                            ))}
+                                        </div>
+                                        {bigShrink && (
+                                            <label className="flex items-start gap-2 text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5 mb-3">
+                                                <input type="checkbox" checked={shrinkOk} disabled={busy} onChange={e => setShrinkOk(e.target.checked)} className="mt-0.5" />
+                                                시트가 {schema.rowCount.toLocaleString()}줄에서 {converted.rows.length.toLocaleString()}줄로 절반 넘게 줄어듭니다. 전체 교체가 맞는지 확인했습니다.
+                                            </label>
+                                        )}
+                                        <div className="flex flex-wrap items-center justify-between gap-3">
+                                            <p className="text-[11px] text-gray-400">반영 전에 현재 시트를 Drive에 CSV로 백업합니다 (최근 {5}개 보관).</p>
+                                            <button onClick={startImport} disabled={!canApply} className={`text-sm font-bold text-white px-5 py-2.5 rounded-xl disabled:opacity-40 ${importMode === 'replace' ? 'bg-rose-600 hover:bg-rose-700' : 'bg-green-600 hover:bg-green-700'}`}>
+                                                {importMode === 'replace' ? '전체 교체하기' : '추가·갱신하기'} ({converted.rows.length.toLocaleString()}줄)
+                                            </button>
+                                        </div>
+
+                                        {run && (
+                                            <div className="mt-4 rounded-xl border border-gray-100 bg-gray-50 p-3 space-y-1.5">
+                                                {STEPS.map(([k, l], i) => {
+                                                    const done = i < stepIndex, now = i === stepIndex && !run.error;
+                                                    const failed = i === stepIndex && run.error;
+                                                    return (
+                                                        <div key={k} className={`flex items-center gap-2 text-xs ${done ? 'text-green-700' : now ? 'text-gray-900 font-bold' : failed ? 'text-rose-600 font-bold' : 'text-gray-400'}`}>
+                                                            <span className="w-4 text-center">{done ? '✓' : failed ? '✕' : now ? '…' : '·'}</span>
+                                                            {l}
+                                                            {k === 'upload' && (now || done) && <span className="font-normal text-gray-500">{(run.sent || 0).toLocaleString()} / {run.total.toLocaleString()}줄</span>}
+                                                            {k === 'backup' && run.backup && <span className="font-normal text-gray-500">{run.backup.name}</span>}
+                                                            {k === 'apply' && now && <span className="font-normal text-gray-500">{run.checking ? '응답이 늦어 서버에 결과를 확인하는 중… (최대 5분)' : (importMode === 'replace' ? '줄 수가 많으면 1~2분 걸릴 수 있습니다' : '바뀌는 줄만 고칩니다')}</span>}
+                                                        </div>
+                                                    );
+                                                })}
+                                                {run.step === 'upload' && !run.error && (
+                                                    <div className="h-1.5 bg-gray-200 rounded-full overflow-hidden"><div className="h-full bg-green-500 transition-all" style={{ width: `${Math.round((run.sent || 0) / run.total * 100)}%` }}></div></div>
+                                                )}
+                                                {run.error && <p className="text-xs font-bold text-rose-600 pt-1">{run.error} {(run.step === 'backup' || (run.step === 'apply' && !run.checking)) ? '(시트는 바뀌지 않았습니다)' : ''}</p>}
+                                                {run.result && (
+                                                    <div className="pt-2 border-t border-gray-200 space-y-2">
+                                                        <p className="text-sm font-bold text-gray-900">
+                                                            ✅ 반영 완료 · {run.result.before.toLocaleString()}줄 → {run.result.after.toLocaleString()}줄
+                                                            <span className="font-normal text-gray-600"> (신규 ID {run.result.added.toLocaleString()} · 갱신 ID {run.result.updated.toLocaleString()}{run.result.removed ? ` · 삭제 ID ${run.result.removed.toLocaleString()}` : ''})</span>
+                                                        </p>
+                                                        {run.result.method && <p className="text-[11px] text-gray-500">처리 방식: {run.result.method}</p>}
+                                                        {run.exportError && <p className="text-xs text-amber-700">Admin용 CSV 갱신은 실패했습니다({run.exportError}). 시트 메뉴의 '📦 편성타이틀 CSV 업데이트'를 한 번 실행해 주세요.</p>}
+                                                        <button onClick={onReloadDb} className="text-xs font-bold text-white bg-slate-800 hover:bg-slate-900 px-4 py-2 rounded-xl">새 DB로 다시 불러오기</button>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
+                                    </div>
+                                </>
+                            )}
+
+                            {schema.backups && schema.backups.length > 0 && (
+                                <details className="text-xs text-gray-500">
+                                    <summary className="cursor-pointer font-bold">최근 백업 {schema.backups.length}개 (Drive, 편성타이틀 CSV와 같은 폴더)</summary>
+                                    <ul className="mt-2 space-y-0.5">
+                                        {schema.backups.map(b => <li key={b.id}>{b.name} · {Number(b.rows).toLocaleString()}줄 · {b.at}</li>)}
+                                    </ul>
+                                    <p className="mt-1 text-gray-400">되돌리려면 백업 CSV를 내려받아 이 화면에서 '전체 교체'로 올리면 됩니다.</p>
+                                </details>
+                            )}
+                        </>
+                    )}
                 </div>
             );
         };
@@ -1248,6 +1878,7 @@
                 setAuth(null);
             };
             const [showAccount, setShowAccount] = useState(false);
+            const [pendingSignups, setPendingSignups] = useState(0);   // 관리자에게만: 승인 대기 계정 신청 수
             const expireAuth = () => { setShowAccount(false); setAuth(null); showToast('🔐 로그인이 만료되었습니다. 다시 로그인해 주세요.'); };
 
             // 👤 [추가] 들어올 때 권한·사용여부를 다시 확인 (예전 로그인 정보엔 권한이 없고, 중지된 계정은 내보냄)
@@ -1257,6 +1888,7 @@
                     .then(j => {
                         if (j.code === 'AUTH') { setAuth(null); return; }
                         if (j.status === 'success' && (j.role !== auth.role || j.name !== auth.name)) setAuth({ ...auth, name: j.name, role: j.role });
+                        if (j.status === 'success') setPendingSignups(j.pendingCount || 0);
                     })
                     .catch(() => {});  // 서버 미배포·네트워크 오류는 무시 (기존 정보로 계속 사용)
             }, [auth && auth.token]);
@@ -2200,6 +2832,14 @@
             };
             const closeHistoryView = () => setViewState(prevViewState || 'idle');
 
+            // 📦 [추가] 편성타이틀 업데이트 화면 (관리자)
+            const openTitleImport = () => {
+                setShowAccount(false);
+                if (viewState === 'titles') return;
+                setPrevViewState(viewState === 'thinking' || viewState === 'history' ? 'idle' : viewState);
+                setViewState('titles');
+            };
+
             // 🗂️ [추가] 이력 불러오기 → 결과 화면에서 수정·재전송 (새 이력으로 저장, 원본 이력 ID 연결)
             const loadFromHistory = ({ session, items }) => {
                 const { start, end } = getDefaultDates();
@@ -2781,13 +3421,18 @@
                                     <span className="text-xs font-bold hidden sm:inline-block">EUXP 수동 업데이트</span>
                                 </button>
                                 
-                                <div className="hidden sm:flex items-center gap-1.5 bg-green-50 px-3 py-2 rounded-xl border border-green-100">
+                                <button
+                                    onClick={auth.role === '관리자' ? openTitleImport : undefined}
+                                    title={auth.role === '관리자' ? '편성타이틀 업데이트' : `편성타이틀 ${dbData.length.toLocaleString()}건`}
+                                    aria-label="편성타이틀"
+                                    className={`hidden sm:flex items-center gap-1.5 bg-green-50 px-3 py-2 rounded-xl border border-green-100 ${auth.role === '관리자' ? 'hover:bg-green-100 cursor-pointer' : 'cursor-default'} ${viewState === 'titles' ? 'ring-2 ring-green-400' : ''}`}
+                                >
                                     <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse"></div>
                                     <span className="text-xs font-bold text-green-700 tracking-tight flex items-center gap-1">
                                         <FileSpreadsheet size={14} className="text-green-600"/>
                                         {dbData.length.toLocaleString()}
                                     </span>
-                                </div>
+                                </button>
 
                                 {/* 🗂️ [추가] 편성 이력 */}
                                 <button
@@ -2805,8 +3450,11 @@
                                     onClick={() => setShowAccount(true)}
                                     title={`${auth.name} (${auth.id}) · ${auth.role === '관리자' ? '계정·사용자 관리' : '계정 · 로그아웃'}`}
                                     aria-label="계정"
-                                    className="flex items-center gap-1.5 pl-1.5 pr-3 py-1.5 rounded-xl border border-gray-200 bg-white hover:bg-gray-50 transition-colors"
+                                    className="relative flex items-center gap-1.5 pl-1.5 pr-3 py-1.5 rounded-xl border border-gray-200 bg-white hover:bg-gray-50 transition-colors"
                                 >
+                                    {pendingSignups > 0 && (
+                                        <span title={`계정 신청 ${pendingSignups}건 승인 대기`} className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center shadow">{pendingSignups}</span>
+                                    )}
                                     <span className="w-6 h-6 rounded-lg bg-blue-600 text-white text-[11px] font-bold flex items-center justify-center">{String(auth.name || '?').slice(0, 1)}</span>
                                     <span className="text-xs font-bold text-slate-700 hidden md:inline-block max-w-[80px] truncate">{auth.name}</span>
                                 </button>
@@ -3175,6 +3823,18 @@
                                     </p>
                                 </div>
                             </div>
+                        )}
+
+                        {/* 📦 [추가] 편성타이틀 업데이트 View (관리자) */}
+                        {viewState === "titles" && auth.role === '관리자' && (
+                            <TitleImportView
+                                auth={auth}
+                                dbData={dbData}
+                                onClose={() => setViewState(prevViewState || 'idle')}
+                                onAuthExpired={expireAuth}
+                                showToast={showToast}
+                                onReloadDb={clearCache}
+                            />
                         )}
 
                         {/* 🗂️ [추가] 편성 이력 View */}
@@ -3723,6 +4383,8 @@
                                 onLogout={handleLogout}
                                 onAuthExpired={expireAuth}
                                 showToast={showToast}
+                                onPendingChange={setPendingSignups}
+                                onOpenTitleImport={openTitleImport}
                             />
                         )}
                         {/* 👇 이 부분에 프리셋 팝업 코드를 추가하세요! 👇 */}
