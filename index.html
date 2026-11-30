@@ -101,6 +101,37 @@
         const GAS_API_URL = "https://jolly-sun-635f.alcheminos.workers.dev/"; 
         const CACHE_EXPIRY_MS = 24 * 60 * 60 * 1000;
 
+        // 📮 [추가] GAS POST 공통 호출 (본문이 긴 요청·로그인·이력용, text/plain으로 CORS 사전 요청 방지)
+        const gasPost = async (body) => {
+            const res = await fetch(GAS_API_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify(body)
+            });
+            // GAS가 아직 배포 전이거나 오류 페이지(HTML·빈 응답)를 주면 알아볼 수 있는 메시지로 바꿈
+            const text = await res.text();
+            try {
+                return JSON.parse(text);
+            } catch (e) {
+                throw new Error('서버 응답을 읽을 수 없습니다. GAS 웹 앱이 최신 버전으로 배포됐는지 확인해 주세요.');
+            }
+        };
+
+        // 🔐 [추가] 로그인 정보 (브라우저에 보관, 만료되면 다시 로그인)
+        const AUTH_STORAGE_KEY = 'curator_auth';
+        const loadAuth = () => {
+            try {
+                const a = JSON.parse(localStorage.getItem(AUTH_STORAGE_KEY) || 'null');
+                return a && a.token && a.exp > Date.now() ? a : null;
+            } catch (e) { return null; }
+        };
+        const saveAuth = (a) => { try { a ? localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(a)) : localStorage.removeItem(AUTH_STORAGE_KEY); } catch (e) {} };
+
+        // 🗂️ [추가] 편성 이력 ID (큐레이션 1건마다 새로 발급)
+        const newHistoryId = () => 'h_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+        // 진행 중인 이력 저장 (저장 직후 이력 화면을 열면 저장이 끝난 뒤 목록을 불러오도록)
+        let inflightHistorySave = Promise.resolve();
+
         // --- IndexedDB Helper Functions ---
         const DB_NAME = "AI_Curator_DB";
         const STORE_NAME = "titles";
@@ -211,6 +242,37 @@
                 return 0.8 + (ratio * 0.2); 
             }
             return 0.0; 
+        };
+
+        // 🎯 [추가] 매칭용 시즌 파서: "프렌즈 시즌3" → { base: "프렌즈", season: 3 }
+        //   - 지원: 시즌N / SeasonN / N기 / 제목 끝 숫자(백사장3). 괄호·대괄호·공백은 제거 후 비교
+        //   - 끝 숫자는 1~2자리만 시즌으로 봄 ('응답하라 1988' 같은 연도형 제목 보호)
+        const parseTitleSeason = (t) => {
+            const s = String(t || '').replace(/\(.*?\)|\[.*?\]/g, '').replace(/\s/g, '').toLowerCase();
+            let m = s.match(/^(.+?)(?:시즌|season)(\d{1,2})$/i) || s.match(/^(.+?)(\d{1,2})기$/);
+            if (m) return { base: m[1], season: Number(m[2]) };
+            m = s.match(/^(.*[가-힣a-z])(\d{1,2})$/i);
+            if (m && m[1].length >= 2) return { base: m[1], season: Number(m[2]) };
+            return { base: s, season: null };
+        };
+
+        // 🎯 [추가] AI 추천 type ↔ DB 콘텐츠메타유형 적합도
+        //   ok: 같은 장르 / near: 경계 장르(애니 시리즈·극장판 등, 감점만) / bad: 다른 장르(탈락) / unknown: type 없음(검사 안 함)
+        const GENRE_FIT = {
+            movie:         { ok: ['영화'],             near: ['애니'] },
+            series:        { ok: ['드라마'],           near: ['애니'] },
+            entertainment: { ok: ['예능', '스포츠'],    near: ['시사교양'] },
+            documentary:   { ok: ['시사교양', '다큐'],  near: ['예능'] },
+            kids:          { ok: ['키즈', '애니'],      near: ['영화'] },
+        };
+        const GENRE_ALIAS = { drama: 'series', variety: 'entertainment', docu: 'documentary', animation: 'kids', anime: 'kids' };
+        const getGenreFit = (type, metaType) => {
+            const g = GENRE_FIT[GENRE_ALIAS[type] || type];
+            if (!g) return 'unknown';
+            const meta = String(metaType || '');
+            if (g.ok.some(k => meta.includes(k))) return 'ok';
+            if (g.near.some(k => meta.includes(k))) return 'near';
+            return 'bad';
         };
 
         // 🗓️ [추가] '서비스시작일시' → 정렬용 숫자 키(yyyyMMddHHmmss). 해석 불가 시 0
@@ -472,6 +534,288 @@
             );
         };
 
+        // 🔐 [추가] 로그인 화면 (Users 시트 계정)
+        const LoginScreen = ({ onLogin }) => {
+            const [id, setId] = useState("");
+            const [pw, setPw] = useState("");
+            const [error, setError] = useState("");
+            const [busy, setBusy] = useState(false);
+
+            const submit = async (e) => {
+                e.preventDefault();
+                if (!id.trim() || !pw || busy) return;
+                setBusy(true);
+                setError("");
+                try {
+                    const j = await gasPost({ mode: 'login', id: id.trim(), password: pw });
+                    if (j.status !== 'success') throw new Error(j.message || '로그인에 실패했습니다.');
+                    onLogin({ id: j.id, name: j.name, token: j.token, exp: j.exp });
+                } catch (err) {
+                    setError(err.message || '로그인에 실패했습니다.');
+                    setPw("");
+                } finally {
+                    setBusy(false);
+                }
+            };
+
+            return (
+                <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6 font-sans">
+                    <form onSubmit={submit} className="bg-white w-full max-w-sm rounded-3xl shadow-xl border border-slate-100 p-8 space-y-5">
+                        <div className="flex items-center gap-3">
+                            <div className="w-11 h-11 bg-blue-600 rounded-xl flex items-center justify-center text-white shadow-md shadow-blue-200">
+                                <Sparkles size={22} fill="currentColor" />
+                            </div>
+                            <div>
+                                <h1 className="font-bold text-xl tracking-tight leading-none">AI Curator</h1>
+                                <span className="text-[11px] text-gray-400 font-medium">로그인 후 이용할 수 있습니다</span>
+                            </div>
+                        </div>
+                        <div className="space-y-3">
+                            <input
+                                type="text" value={id} onChange={e => setId(e.target.value)} autoFocus autoComplete="username"
+                                placeholder="아이디"
+                                className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                            />
+                            <input
+                                type="password" value={pw} onChange={e => setPw(e.target.value)} autoComplete="current-password"
+                                placeholder="비밀번호"
+                                className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                            />
+                        </div>
+                        {error && <p className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{error}</p>}
+                        <button
+                            type="submit" disabled={busy || !id.trim() || !pw}
+                            className="w-full py-3.5 bg-blue-600 text-white rounded-xl font-bold hover:bg-blue-700 disabled:opacity-50 transition-colors"
+                        >{busy ? '확인 중…' : '로그인'}</button>
+                        <p className="text-[11px] text-gray-400 text-center">계정이 없으면 관리자에게 요청해 주세요.</p>
+                    </form>
+                </div>
+            );
+        };
+
+        // 🗂️ [추가] 편성 이력 화면: 목록(필터) + 상세(포스터·타이틀) + 불러오기
+        const HISTORY_PAGE_SIZE = 50;
+        const ACTION_STYLE = {
+            '전송': 'bg-indigo-50 text-indigo-600 border-indigo-200',
+            '엑셀': 'bg-green-50 text-green-600 border-green-200',
+            '복사': 'bg-slate-50 text-slate-600 border-slate-200',
+        };
+        const SOURCE_STYLE = {
+            'AI': 'bg-blue-50 text-blue-600 border-blue-200',
+            '대화': 'bg-indigo-50 text-indigo-600 border-indigo-200',
+            '수동': 'bg-amber-50 text-amber-700 border-amber-200',
+            '불러오기': 'bg-slate-50 text-slate-600 border-slate-200',
+        };
+
+        const HistoryView = ({ auth, posterById, onLoad, onClose, onAuthExpired }) => {
+            const toYmd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+            const [filters, setFilters] = useState(() => {
+                const to = new Date(), from = new Date(); from.setDate(from.getDate() - 30);
+                return { from: toYmd(from), to: toYmd(to), user: '', keyword: '' };
+            });
+            const [list, setList] = useState([]);
+            const [total, setTotal] = useState(0);
+            const [users, setUsers] = useState([]);
+            const [loading, setLoading] = useState(false);
+            const [error, setError] = useState('');
+            const [selectedId, setSelectedId] = useState('');
+            const [detail, setDetail] = useState(null);
+            const [detailLoading, setDetailLoading] = useState(false);
+
+            const call = async (body) => {
+                const j = await gasPost({ ...body, token: auth.token });
+                if (j.code === 'AUTH') { onAuthExpired(); throw new Error(j.message); }
+                if (j.status !== 'success') throw new Error(j.message || '조회 실패');
+                return j;
+            };
+
+            const fetchList = async (offset = 0, f = filters) => {
+                setLoading(true);
+                setError('');
+                try {
+                    const j = await call({ mode: 'history_list', filters: { ...f, offset, limit: HISTORY_PAGE_SIZE } });
+                    setList(prev => offset === 0 ? j.items : [...prev, ...j.items]);
+                    setTotal(j.total);
+                    if (Array.isArray(j.users)) setUsers(j.users);
+                } catch (e) {
+                    setError(e.message);
+                } finally {
+                    setLoading(false);
+                }
+            };
+
+            const openDetail = async (id) => {
+                setSelectedId(id);
+                setDetail(null);
+                setDetailLoading(true);
+                try {
+                    const j = await call({ mode: 'history_detail', historyId: id });
+                    setDetail({ session: j.session, items: j.items });
+                } catch (e) {
+                    setError(e.message);
+                } finally {
+                    setDetailLoading(false);
+                }
+            };
+
+            useEffect(() => {
+                setLoading(true);
+                inflightHistorySave.finally(() => fetchList(0)); // 방금 누른 저장이 끝난 뒤 조회
+            }, []);
+
+            const setF = (k, v) => setFilters(prev => ({ ...prev, [k]: v }));
+            const resetFilters = () => {
+                const to = new Date(), from = new Date(); from.setDate(from.getDate() - 30);
+                const f = { from: toYmd(from), to: toYmd(to), user: '', keyword: '' };
+                setFilters(f);
+                fetchList(0, f);
+            };
+            const inputCls = "bg-white border border-gray-200 rounded-lg px-2.5 py-2 text-xs text-gray-700 outline-none focus:border-blue-400";
+
+            return (
+                <div className="w-full max-w-[1600px] mx-auto px-2 mt-8 space-y-4 animate-fade-in">
+                    <div className="flex items-center justify-between gap-3">
+                        <div>
+                            <h3 className="text-lg font-extrabold text-gray-900 tracking-tight flex items-center gap-2">
+                                <CalendarClock size={18} className="text-slate-700" /> 편성 이력
+                            </h3>
+                            <p className="text-[11px] text-gray-400 mt-0.5">EUXP·RACE 반영, 엑셀 다운로드, ID 복사를 한 리스트가 저장됩니다.</p>
+                        </div>
+                        <button onClick={onClose} className="flex items-center gap-1.5 text-xs font-bold text-gray-600 bg-white border border-gray-200 px-3 py-2 rounded-lg hover:bg-gray-50">
+                            <X size={14} /> 닫기
+                        </button>
+                    </div>
+
+                    {/* 필터 */}
+                    <form
+                        onSubmit={(e) => { e.preventDefault(); fetchList(0); }}
+                        className="flex flex-wrap items-center gap-2 bg-white border border-gray-100 rounded-2xl p-3 shadow-sm"
+                    >
+                        <input type="date" value={filters.from} max={filters.to} onChange={e => setF('from', e.target.value)} className={inputCls} />
+                        <span className="text-xs text-gray-400">~</span>
+                        <input type="date" value={filters.to} min={filters.from} onChange={e => setF('to', e.target.value)} className={inputCls} />
+                        <select value={filters.user} onChange={e => setF('user', e.target.value)} className={inputCls}>
+                            <option value="">전체 사용자</option>
+                            {users.map(u => <option key={u.id} value={u.id}>{u.name} ({u.id})</option>)}
+                        </select>
+                        <input
+                            type="text" value={filters.keyword} onChange={e => setF('keyword', e.target.value)}
+                            placeholder="검색어·블록 타이틀·프리셋" className={`${inputCls} flex-1 min-w-[160px]`}
+                        />
+                        <button type="submit" className="flex items-center gap-1 text-xs font-bold text-white bg-slate-800 px-3 py-2 rounded-lg hover:bg-slate-700">
+                            <Search size={12} /> 조회
+                        </button>
+                        <button type="button" onClick={resetFilters} className="text-xs font-bold text-gray-500 px-2 py-2 hover:text-gray-700">초기화</button>
+                    </form>
+
+                    {error && <p className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{error}</p>}
+
+                    <div className="flex flex-col lg:flex-row gap-4 items-start">
+                        {/* 목록 */}
+                        <div className="w-full lg:w-[44%] shrink-0 space-y-2">
+                            <div className="text-[11px] font-bold text-gray-400 px-1">{loading && list.length === 0 ? '불러오는 중…' : `총 ${total.toLocaleString()}건`}</div>
+                            {!loading && list.length === 0 && !error && (
+                                <div className="py-16 text-center text-gray-400 bg-white rounded-xl border border-dashed border-gray-200 text-sm">조건에 맞는 이력이 없습니다.</div>
+                            )}
+                            {list.map(h => (
+                                <button
+                                    key={h.id}
+                                    onClick={() => openDetail(h.id)}
+                                    className={`w-full text-left bg-white p-3.5 rounded-xl border transition-colors ${selectedId === h.id ? 'border-blue-400 ring-1 ring-blue-400' : 'border-gray-100 hover:border-blue-200'}`}
+                                >
+                                    <div className="flex items-center justify-between gap-2 mb-1">
+                                        <span className="text-[11px] font-mono text-gray-400">{h.lastSaved.slice(0, 16)}</span>
+                                        <div className="flex items-center gap-1">
+                                            {h.actions.split(',').map(a => a.trim()).filter(Boolean).map(a => (
+                                                <span key={a} className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${ACTION_STYLE[a] || ACTION_STYLE['복사']}`}>{a}</span>
+                                            ))}
+                                        </div>
+                                    </div>
+                                    <div className="font-bold text-sm text-gray-900 truncate">{h.blockTitle || h.query || '(제목 없음)'}</div>
+                                    <div className="flex items-center gap-2 mt-1 text-[11px] text-gray-500 min-w-0">
+                                        <span className="font-bold text-gray-700 shrink-0">{h.userName}</span>
+                                        <span className="shrink-0">· {h.count}건</span>
+                                        {h.preset && <span className="truncate">· {h.preset}</span>}
+                                        {h.parentId && <span className="shrink-0 text-slate-400">· 불러와서 수정</span>}
+                                    </div>
+                                    {h.blockTitle && h.query && <div className="text-[11px] text-gray-400 truncate mt-0.5">검색어: {h.query}</div>}
+                                </button>
+                            ))}
+                            {list.length < total && (
+                                <button onClick={() => fetchList(list.length)} disabled={loading} className="w-full py-2.5 text-xs font-bold text-gray-600 bg-white border border-gray-200 rounded-xl hover:bg-gray-50 disabled:opacity-50">
+                                    {loading ? '불러오는 중…' : `더 보기 (${list.length}/${total})`}
+                                </button>
+                            )}
+                        </div>
+
+                        {/* 상세 */}
+                        <div className="w-full flex-1 min-w-0 bg-white rounded-2xl border border-gray-100 shadow-sm p-5 lg:sticky lg:top-28">
+                            {!selectedId && <div className="py-16 text-center text-gray-400 text-sm">왼쪽 목록에서 이력을 선택하세요.</div>}
+                            {selectedId && detailLoading && <div className="py-16 text-center text-gray-400 text-sm">불러오는 중…</div>}
+                            {detail && !detailLoading && (
+                                <div className="space-y-4">
+                                    <div className="flex items-start justify-between gap-3">
+                                        <div className="min-w-0">
+                                            <h4 className="text-lg font-extrabold text-gray-900 leading-tight break-keep">{detail.session.blockTitle || detail.session.query || '(제목 없음)'}</h4>
+                                            <p className="text-[11px] text-gray-500 mt-1">
+                                                {detail.session.userName} · 최종 {detail.session.lastSaved.slice(0, 16)}
+                                                {detail.session.firstSaved !== detail.session.lastSaved && ` · 최초 ${detail.session.firstSaved.slice(0, 16)}`}
+                                            </p>
+                                        </div>
+                                        <button
+                                            onClick={() => onLoad(detail)}
+                                            className="shrink-0 flex items-center gap-1.5 text-xs font-bold text-white bg-blue-600 px-3.5 py-2.5 rounded-xl hover:bg-blue-700 shadow-sm"
+                                        >
+                                            <RotateCcw size={14} /> 불러와서 재편성
+                                        </button>
+                                    </div>
+
+                                    <dl className="grid grid-cols-[72px_1fr] gap-x-3 gap-y-1.5 text-xs bg-gray-50 rounded-xl p-3 border border-gray-100">
+                                        <dt className="text-gray-400 font-bold">검색어</dt><dd className="text-gray-700 break-all">{detail.session.query || '-'}</dd>
+                                        {detail.session.strategy && <><dt className="text-gray-400 font-bold">전략</dt><dd className="text-gray-700">{detail.session.strategy}</dd></>}
+                                        <dt className="text-gray-400 font-bold">대상</dt>
+                                        <dd className="text-gray-700 font-mono">{[detail.session.preset, detail.session.libId, detail.session.raceId].filter(Boolean).join(' · ') || '-'}</dd>
+                                        <dt className="text-gray-400 font-bold">행동</dt><dd className="text-gray-700">{detail.session.actions}</dd>
+                                    </dl>
+
+                                    {Array.isArray(detail.session.chat) && detail.session.chat.length > 2 && (
+                                        <details className="text-xs">
+                                            <summary className="cursor-pointer font-bold text-indigo-600">AI 대화 기록 {(detail.session.chat.length - 2) / 2}건</summary>
+                                            <div className="mt-2 space-y-1.5 bg-gray-50 rounded-xl p-3 border border-gray-100">
+                                                {detail.session.chat.slice(2).map((t, i) => (
+                                                    <div key={i} className={t.role === 'user' ? 'font-bold text-gray-800' : 'text-indigo-700 pl-3 border-l-2 border-indigo-200'}>
+                                                        {t.role === 'user' ? '🙋 ' : '🤖 '}{t.text}
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </details>
+                                    )}
+
+                                    <div className="space-y-2 max-h-[60vh] overflow-y-auto pr-1">
+                                        {detail.items.map(it => (
+                                            <div key={`${it.order}-${it.id}`} className="flex items-center gap-3 p-2 rounded-xl border border-gray-100">
+                                                <span className="w-6 text-center text-[11px] font-bold text-gray-400 shrink-0">{it.order}</span>
+                                                <PosterThumb img={posterById.get(it.id)} w={36} h={52} size="80_115" className="rounded-md" />
+                                                <div className="flex-1 min-w-0">
+                                                    <div className="text-sm font-bold text-gray-900 truncate">{it.title || '(DB에 없는 ID)'}</div>
+                                                    <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-gray-400">
+                                                        <span className="font-mono">{it.id}</span>
+                                                        {it.metaType && <span>· {it.metaType}</span>}
+                                                        {it.aiTitle && it.aiTitle !== it.title && <span className="truncate">· AI 추천명: {it.aiTitle}</span>}
+                                                    </div>
+                                                </div>
+                                                <span className={`shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded border ${SOURCE_STYLE[it.source] || SOURCE_STYLE['AI']}`}>{it.source || 'AI'}</span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
         const CardSparkline = ({ data, labels, isUp, showValues = false, selectedIndex = -1, onNodeClick }) => {
             // 📈 [추가] 팝업 차트가 맨 왼쪽(가장 과거)이 아니라 선택 회차 위치로 열리도록 자동 스크롤
             const scrollRef = useRef(null);
@@ -675,6 +1019,34 @@
 
             const [strategy, setStrategy] = useState("");
             const [blockTitle, setBlockTitle] = useState("");
+
+            // 💬 [추가] 대화형(멀티턴) 큐레이션 수정
+            const [curationQuery, setCurationQuery] = useState("");   // 최초 기획 의도 (대화의 첫 턴)
+            const [chatTurns, setChatTurns] = useState([]);           // [{role:'user'|'model', text}]
+            const [aiSuggestions, setAiSuggestions] = useState([]);   // [{label, request}] 다음 요청 제안
+            const [unmatchedRecs, setUnmatchedRecs] = useState([]);   // 직전 AI 추천 중 DB 매칭 실패
+            const [refineText, setRefineText] = useState("");
+            const [isRefining, setIsRefining] = useState(false);
+            const [showChatLog, setShowChatLog] = useState(false);
+            const [pendingInstruction, setPendingInstruction] = useState(""); // 응답 대기 중인 요청 문장
+            const chatScrollRef = useRef(null);
+            useEffect(() => {  // 대화가 늘거나 펼치면 맨 아래로
+                const el = chatScrollRef.current;
+                if (el) el.scrollTop = el.scrollHeight;
+            }, [chatTurns, showChatLog, isRefining]);
+
+            // 🔐 [추가] 로그인 사용자
+            const [auth, setAuthState] = useState(loadAuth);
+            const setAuth = (a) => { saveAuth(a); setAuthState(a); };
+            const handleLogout = () => {
+                if (!window.confirm('로그아웃하시겠습니까?')) return;
+                setAuth(null);
+            };
+
+            // 🗂️ [추가] 편성 이력: 지금 화면의 큐레이션 ID / 불러온 원본 이력 ID / 이력 화면으로 가기 전 화면
+            const [historyId, setHistoryId] = useState("");
+            const [parentHistoryId, setParentHistoryId] = useState("");
+            const [prevViewState, setPrevViewState] = useState("idle");
             
             // [NEW] 프리셋 및 타겟 ID 관리
             const [presetMappings, setPresetMappings] = useState([
@@ -870,6 +1242,13 @@
 
             // ➕ [추가] 추천 리스트에 이미 들어있는 ID (검색창의 '추가됨' 표시용)
             const resultIdSet = useMemo(() => new Set(results.map(r => r.id)), [results]);
+
+            // 🗂️ [추가] 시리즈ID → DB 행 (이력 불러오기 때 가격·포스터 등을 현재 DB 기준으로 다시 채움)
+            const dbById = useMemo(() => {
+                const m = new Map();
+                (Array.isArray(dbData) ? dbData : []).forEach(it => { if (it.id && !m.has(it.id)) m.set(it.id, it); });
+                return m;
+            }, [dbData]);
 
             // 🖼️ [추가] 시리즈ID → 포스터 (라이브 픽처럼 DB 행이 아닌 카드에서 사용)
             const posterById = useMemo(() => {
@@ -1132,12 +1511,252 @@
                 setOnlyMobile(false);
                 setSelectedSubscriptions([]);
                 
+                // 🗂️ [추가] 이력 상태 초기화
+                setHistoryId("");
+                setParentHistoryId("");
+
+                // 💬 [추가] 대화형 수정 상태 초기화
+                setCurationQuery("");
+                setChatTurns([]);
+                setAiSuggestions([]);
+                setUnmatchedRecs([]);
+                setRefineText("");
+                setShowChatLog(false);
+
                 // [추가할 부분] 수동 입력 상태 초기화
                 setManualIds("");
                 setManualTargetLib("");
                 setTargetLibrary("");
                 setTargetRaceId("");
                 setSelectedPreset("");
+            };
+
+            // 🎯 [추가] AI 추천 목록 정규화 (최초 검색·대화형 수정 공용)
+            const normalizeAiRecs = (rawRecs, targetQuery) => (Array.isArray(rawRecs) ? rawRecs : []).map(r => ({
+                    rawTitle: typeof r === 'string' ? r : r.title,
+                    cleanTitle: String(typeof r === 'string' ? r : r.title).replace(/\(.*\)|\[.*\]/g, '').replace(/\s/g, '').toLowerCase(),
+                    reason: r.reason || "AI 추천",
+                    targetType: r.type ? r.type.toLowerCase() : (targetQuery.includes("정주행") || targetQuery.includes("드라마") ? "drama" : ""), 
+                    keywords: r.keywords || [],
+                    region: r.region || "국내", // ✅ 이 줄을 추가해 주세요!
+                    isHero: !!r.isHero,     // 🦸 [추가] GAS가 표시한 기준 작품
+                    btvId: r.btvId || ""    // 🦸 [추가] Live_Programs_DB에서 확정된 B tv 시리즈ID
+            }));
+
+            // 🎯 [추가] AI 추천 → B tv DB 매칭 엔진 (최초 검색·대화형 수정 공용)
+            //   excludeIds: 이미 리스트에 있는 ID (수정 요청으로 추가할 때 중복 방지)
+            //   반환: { matched: 매칭된 카드 목록(AI 순서), unmatched: 못 찾은 추천 }
+            const matchRecsToDb = (normalizedRecs, targetQuery, excludeIds = []) => {
+                const { start: defaultStart, end: defaultEnd } = getDefaultDates();
+                // 💡 [개편된 매칭 엔진] AI 추천작을 기준으로 1:1 매칭 (지역 필터 & 중복 방지)
+                const finalCandidates = [];
+                const usedDbIds = new Set(excludeIds); // 한 번 매칭된 DB 아이템 방어막 (🎯 이미 리스트에 있는 ID도 제외)
+                const unmatched = []; // 🎯 [추가] DB에서 못 찾은 추천 (화면 표시 + AI 대안 요청용)
+
+                normalizedRecs.forEach(rec => {
+                    const recTitle = rec.cleanTitle; 
+                    // 💡 AI가 내려준 지역 라벨 확보 (기본값은 국내로 세팅)
+                    const recRegion = rec.region ? rec.region : "국내"; 
+                    
+                    let bestMatch = null;
+                    let highestScore = 0;
+
+                    // 🦸 [추가] B tv ID가 확정된 히어로는 제목 매칭 없이 ID로 바로 연결
+                    if (rec.btvId && !usedDbIds.has(rec.btvId)) {
+                        const direct = dbData.find(it => it.id === rec.btvId);
+                        if (direct) { bestMatch = direct; highestScore = 999; }
+                    }
+
+                    if (!bestMatch) dbData.forEach(item => {
+                        if (usedDbIds.has(item.id)) return;
+
+                        const rawTitle = item.title || "";
+                        const titleForMatch = rawTitle.replace(/\(.*\)|\[.*\]/g, '').trim(); 
+                        const myTitle = titleForMatch.replace(/\s/g, '').toLowerCase(); 
+                        
+                        const myCategory = String(item.category || "").toLowerCase(); 
+                        const mySubCategory = String(item.subCategory || "").toLowerCase();
+                        const myMetaType = String(item.metaType || "").toLowerCase(); 
+
+                        // 1. DB 아이템이 유아/키즈 특화 콘텐츠인지 판별 ('애니'는 제외하여 픽사 등 명작 애니메이션 보호)
+                        const isDbKids = myMetaType.includes("키즈") || myCategory.includes("유아") || 
+                                         mySubCategory.includes("뽀로로") || mySubCategory.includes("타요") || 
+                                         mySubCategory.includes("핑크퐁");
+                        
+                        // 2. 현재 큐레이션 타겟에 '키즈/유아' 의도가 있는지 판별
+                        const isTargetKids = rec.targetType === "kids" || 
+                                             targetQuery.includes("유아") || targetQuery.includes("키즈") || 
+                                             targetQuery.includes("어린이") || targetQuery.includes("동요") || targetQuery.includes("애니");
+                        
+                        // 3. 상황에 따른 유동적 필터링 (일반 큐레이션일 때만 키즈 원천 차단)
+                        if (!isTargetKids && isDbKids) {
+                            return; // 다음 DB 아이템으로 건너뜀
+                        }
+                        
+                        // 🎯 [수정] 장르 불일치는 감점이 아니라 탈락 (예: 미드 '프렌즈' → 영화 '프렌즈 : 하얀 거짓말' 방지)
+                        //   히어로는 AI type이 비어 있거나 틀릴 수 있어 기존처럼 보호
+                        const genreFit = getGenreFit(rec.targetType, item.metaType);
+                        if (genreFit === 'bad' && !rec.isHero) return;
+
+                        let score = 0;
+
+                        // 1. 제목 일치도를 통한 '기본 점수' 먼저 세팅
+                        const recSeason = parseTitleSeason(rec.rawTitle);
+                        const mySeason = parseTitleSeason(rawTitle);
+                        const isSameBase = recSeason.base.length >= 2 && recSeason.base === mySeason.base;
+
+                        if (myTitle === recTitle) {
+                            score = 100;
+                        } else if (isSameBase && (mySeason.season !== null || recSeason.season !== null)) {
+                            // 🎯 [추가] 같은 작품의 시즌 표기 차이 ('프렌즈' ↔ '프렌즈 시즌1', '석세션 시즌2' ↔ '석세션 시즌2')
+                            //   - AI가 시즌을 지정했는데 DB 시즌이 다르면 제외 (시즌 미표기 DB는 시즌1로 간주)
+                            //   - AI가 시즌을 안 줬으면 가장 낮은 시즌이 이기도록 시즌 번호만큼 아주 조금 감점
+                            const dbSeasonNo = mySeason.season !== null ? mySeason.season : 1;
+                            if (recSeason.season !== null && recSeason.season !== dbSeasonNo) {
+                                score = 0;
+                            } else {
+                                score = 95 - Math.min(dbSeasonNo, 30) * 0.1;
+                            }
+                        } else if (myTitle.includes(recTitle) || recTitle.includes(myTitle)) {
+                            const minLen = Math.min(myTitle.length, recTitle.length);
+                            const maxLen = Math.max(myTitle.length, recTitle.length);
+
+                            // 🦸 [추가] '닥터X : 하얀 마피아의 시대'처럼 [원제목 + 구분기호 + 부제] 형태는 짧은 제목이어도 인정
+                            // 🎯 [수정] 단, 장르가 확실히 맞을 때만 (장르 경계·미상일 때 부제 형태로 엉뚱한 작품이 붙는 것 방지)
+                            const isSubtitleForm = myTitle.startsWith(recTitle) && /^[:：\-–~]/.test(myTitle.slice(recTitle.length))
+                                                   && (genreFit === 'ok' || rec.isHero);
+
+                            if (minLen <= 1) {
+                                score = 0;
+                            } else if (isSubtitleForm) {
+                                score = 85;
+                            } else if (rec.isHero && myTitle.startsWith(recTitle)) {
+                                score = 80; // 히어로는 앞부분 일치만으로도 인정
+                            } else if (minLen <= 2 && myTitle !== recTitle) {
+                                score = 0; 
+                            } else if (maxLen >= 5 && minLen <= 3) {
+                                score = 0; 
+                            } else {
+                                score = 70 + ((minLen / maxLen) * 20);
+                            }
+                        }
+
+                        const baseTitleScore = score; // 🦸 [추가] 제목만으로 받은 점수 (히어로 보호용)
+                        
+                        // 2. 기본 점수를 받은 후보들에 한해 가산점/페널티 적용
+                        if (score > 0) {
+                            // 💡 [위치 수정] 타겟 의도에 따른 키즈 가산점/감점 보정
+                            if (isTargetKids && isDbKids) {
+                                score += 30; // 어린이 대상 큐레이션일 경우 뽀로로 등에 30점 추가
+                            } else if (isTargetKids && !isDbKids && !myMetaType.includes("애니") && !mySubCategory.includes("애니")) {
+                                score -= 30; // 어린이 타겟인데 성인/일반 콘텐츠가 나오면 30점 감점
+                            }
+                        
+                            // [1] 메타 유형 기반 장르 보정 (🎯 [수정] 불일치는 위에서 이미 탈락 → 여기선 가산/경계 감점만)
+                            //   ok +10 / near(경계 장르) -15 / bad(히어로만 도달) -30 / unknown(type 없음) 0
+                            //   kids 타입은 위 키즈 보정(+30/-30)을 이미 받으므로 ok 가산만 생략
+                            const genreScore = genreFit === 'ok' ? (rec.targetType === 'kids' ? 0 : 10)
+                                             : genreFit === 'near' ? -15
+                                             : genreFit === 'bad' ? -30 : 0;
+                            score += genreScore;
+                        
+                            // [2] 지역(국내/해외) 판별 룰 고도화 (타이틀 매핑 보조 역할)
+                            // 💡 제안하신 룰 적용: 서브카테고리/카테고리에 '시리즈/해외시리즈', 'CJ/중화TV', '해외영화' 등이 포함된 경우
+                            const isDbForeign = mySubCategory.includes("해외") || myCategory.includes("해외") || 
+                                                mySubCategory.includes("중화") || myCategory.includes("중화") ||
+                                                mySubCategory.includes("AXN") || mySubCategory.includes("채널W"); // 필요시 해외 채널 추가
+                        
+                            // 💡 보완 제안: 지상파, 종편 등 확실한 한국 콘텐츠 보호
+                            const isDbDomestic = mySubCategory.includes("한국") || mySubCategory.includes("국내") || 
+                                                 myCategory.includes("지상파") || myCategory.includes("종편") || myCategory.includes("EBS");
+                        
+                            if (recRegion === "해외") {
+                                if (isDbForeign) score += 20; // 쌍방 해외면 보너스
+                                else if (isDbDomestic) score -= 40; // 해외 찾는데 확실한 국내가 나오면 강력 페널티
+                                else score -= 10; // (분류가 애매한 일반 애니메이션 등은 타이틀 점수로 승부하도록 약한 페널티만)
+                            } else { 
+                                // AI 타겟이 국내(기본값)일 때
+                                if (isDbForeign) score -= 40; // 국내 찾는데 확실한 해외가 나오면 강력 페널티
+                                else if (isDbDomestic) score += 10; // 쌍방 국내면 소소한 보너스
+                            }
+                            
+                            if (/\[UHD\]|\(파일럿\)|\[가치봄\]|\[수어영화\]/i.test(rawTitle)) score -= 2;
+
+                            // 🦸 [추가] 히어로는 장르·지역 감점으로 탈락하지 않도록 제목 점수를 하한으로 보장
+                            if (rec.isHero) score = Math.max(score, baseTitleScore - 1);
+
+                            if (score > highestScore && score >= 60) {
+                                highestScore = score;
+                                bestMatch = item;
+                            }
+                        }
+                    });
+
+                    if (bestMatch) {
+                        usedDbIds.add(bestMatch.id);
+                        finalCandidates.push({ 
+                            ...bestMatch, 
+                            score: highestScore, 
+                            aiReason: rec.reason,
+                            aiTargetTitle: rec.rawTitle,
+                            isHero: rec.isHero, // 💬 [추가] 대화형 수정 시 기준 작품 보호용
+                            prices: [bestMatch.price],
+                            minPrice: bestMatch.price,
+                            startDate: defaultStart,
+                            endDate: defaultEnd
+                        });
+                    } else {
+                        unmatched.push(rec);
+                    }
+                });
+
+                finalCandidates.sort((a, b) => {
+                    // 만약 두 아이템이 모두 AI 추천에서 온 것이라면, 순서 비교
+                    const indexA = normalizedRecs.findIndex(r => r.rawTitle === a.aiTargetTitle);
+                    const indexB = normalizedRecs.findIndex(r => r.rawTitle === b.aiTargetTitle);
+                    
+                    if (indexA !== -1 && indexB !== -1) {
+                        return indexA - indexB; // AI가 준 순서 그대로 배치
+                    }
+                    return b.score - a.score; // AI 추천이 아닌 경우 점수 정렬
+                });
+                return { matched: finalCandidates, unmatched };
+            };
+
+            // 🎯 [추가] 상세 필터 조건 검사 (최초 검색·대화형 수정 공용)
+            const passesActiveFilters = (item) => {
+                    const cat = String(item.category || item['카테고리구분_메타'] || "");
+                    const subCat = String(item.subCategory || item['서브카테고리구분(메타)'] || "");
+                    const meta = String(item.metaType || item['콘텐츠메타유형'] || "");
+                    const price = Number(item.price || item.minPrice || item['PPV판매가격'] || 0);
+                    const prod = String(item.products || item.productsName || item['콘텐츠상품명'] || ""); 
+                    const nScreen = String(item.nScreen || item.nscreen || item['N스크린여부'] || item['ⁿN스크린여부'] || "NO").toUpperCase().trim();
+            
+                    if (!includeRestricted) {
+                        if (cat.includes('성인') || cat === '기타' || cat.includes('adult') || cat.includes('etc')) return false;
+                    }
+                    if (selectedGenres.length > 0) {
+                        const isMatch = selectedGenres.some(g => cat.includes(g) || subCat.includes(g));
+                        if (!isMatch) return false;
+                    }
+                    if (selectedMetaTypes.length > 0) {
+                        const isMatch = selectedMetaTypes.some(t => meta.includes(t));
+                        if (!isMatch) return false;
+                    }
+                    if (priceType === 'free' && price > 0) return false;
+                    if (priceType === 'paid') {
+                        if (price === 0) return false;
+                        if (price < minPrice) return false;
+                    }
+                    if (selectedSubscriptions.length > 0) {
+                        const itemMappedSubs = getMappedSubscriptions(prod);
+                        const hasMatch = selectedSubscriptions.some(sub => itemMappedSubs.includes(sub));
+                        if (!hasMatch) return false;
+                    }
+                    if (onlyMobile) {
+                        if (nScreen !== "YES") return false; 
+                    }        
+                    return true;
             };
 
             // 🦸 [수정] heroTitles: 트렌드 픽/라이브 픽에서 넘어오는 '기준 작품' (GAS가 Live_Programs_DB로 B tv ID 확정)
@@ -1180,219 +1799,30 @@
                     const rawTitle = aiResponse.blockTitle || `[${seasonalInfo.season}] ${targetQuery} 추천 리스트`;
                     const safeTitleStr = Array.isArray(rawTitle) ? rawTitle.join(" ") : String(rawTitle);
                     
-                    setBlockTitle(safeTitleStr.replace(/([\u2700-\u27BF]|[\uE000-\uF8FF]|\uD83C[\uDC00-\uDFFF]|\uD83D[\uDC00-\uDFFF]|[\u2011-\u26FF]|\uD83E[\uDD10-\uDDFF])/g, '').trim());
-                    const rawRecs = aiResponse.recommendedTitles || [];
-                    const normalizedRecs = rawRecs.map(r => ({
-                        rawTitle: typeof r === 'string' ? r : r.title,
-                        cleanTitle: String(typeof r === 'string' ? r : r.title).replace(/\(.*\)|\[.*\]/g, '').replace(/\s/g, '').toLowerCase(),
-                        reason: r.reason || "AI 추천",
-                        targetType: r.type ? r.type.toLowerCase() : (targetQuery.includes("정주행") || targetQuery.includes("드라마") ? "drama" : ""), 
-                        keywords: r.keywords || [],
-                        region: r.region || "국내", // ✅ 이 줄을 추가해 주세요!
-                        isHero: !!r.isHero,     // 🦸 [추가] GAS가 표시한 기준 작품
-                        btvId: r.btvId || ""    // 🦸 [추가] Live_Programs_DB에서 확정된 B tv 시리즈ID
-                    }));
+                    setBlockTitle(safeTitleStr.replace(/([\u2700-\u27BF]|[\uE000-\uF8FF]|\uD83C[\uDC00-\uDFFF]|\uD83D[\uDC00-\uDFFF]|[\u2011-\u26FF]|\uD83E[\uDD10-\uDDFF]|\uFE0F)/g, '').trim());
+                    const normalizedRecs = normalizeAiRecs(aiResponse.recommendedTitles, targetQuery);
                     
-                    // 💡 [개편된 매칭 엔진] AI 추천작을 기준으로 1:1 매칭 (지역 필터 & 중복 방지)
-                    const finalCandidates = [];
-                    const usedDbIds = new Set(); // 한 번 매칭된 DB 아이템 방어막
+                    const { matched: finalCandidates, unmatched } = matchRecsToDb(normalizedRecs, targetQuery);
+                    setUnmatchedRecs(unmatched);
 
-                    normalizedRecs.forEach(rec => {
-                        const recTitle = rec.cleanTitle; 
-                        // 💡 AI가 내려준 지역 라벨 확보 (기본값은 국내로 세팅)
-                        const recRegion = rec.region ? rec.region : "국내"; 
-                        
-                        let bestMatch = null;
-                        let highestScore = 0;
+                    // 🗂️ [추가] 새 큐레이션 = 새 이력
+                    setHistoryId(newHistoryId());
+                    setParentHistoryId("");
 
-                        // 🦸 [추가] B tv ID가 확정된 히어로는 제목 매칭 없이 ID로 바로 연결
-                        if (rec.btvId && !usedDbIds.has(rec.btvId)) {
-                            const direct = dbData.find(it => it.id === rec.btvId);
-                            if (direct) { bestMatch = direct; highestScore = 999; }
-                        }
-
-                        if (!bestMatch) dbData.forEach(item => {
-                            if (usedDbIds.has(item.id)) return;
-
-                            const rawTitle = item.title || "";
-                            const titleForMatch = rawTitle.replace(/\(.*\)|\[.*\]/g, '').trim(); 
-                            const myTitle = titleForMatch.replace(/\s/g, '').toLowerCase(); 
-                            
-                            const myCategory = String(item.category || "").toLowerCase(); 
-                            const mySubCategory = String(item.subCategory || "").toLowerCase();
-                            const myMetaType = String(item.metaType || "").toLowerCase(); 
-
-                            // 1. DB 아이템이 유아/키즈 특화 콘텐츠인지 판별 ('애니'는 제외하여 픽사 등 명작 애니메이션 보호)
-                            const isDbKids = myMetaType.includes("키즈") || myCategory.includes("유아") || 
-                                             mySubCategory.includes("뽀로로") || mySubCategory.includes("타요") || 
-                                             mySubCategory.includes("핑크퐁");
-                            
-                            // 2. 현재 큐레이션 타겟에 '키즈/유아' 의도가 있는지 판별
-                            const isTargetKids = rec.targetType === "kids" || 
-                                                 targetQuery.includes("유아") || targetQuery.includes("키즈") || 
-                                                 targetQuery.includes("어린이") || targetQuery.includes("동요") || targetQuery.includes("애니");
-                            
-                            // 3. 상황에 따른 유동적 필터링 (일반 큐레이션일 때만 키즈 원천 차단)
-                            if (!isTargetKids && isDbKids) {
-                                return; // 다음 DB 아이템으로 건너뜀
-                            }
-                            
-                            let score = 0;
-
-                            // 1. 제목 일치도를 통한 '기본 점수' 먼저 세팅
-                            if (myTitle === recTitle) {
-                                score = 100;
-                            } else if (myTitle.includes(recTitle) || recTitle.includes(myTitle)) {
-                                const minLen = Math.min(myTitle.length, recTitle.length);
-                                const maxLen = Math.max(myTitle.length, recTitle.length);
-                                
-                                // 🦸 [추가] '닥터X : 하얀 마피아의 시대'처럼 [원제목 + 구분기호 + 부제] 형태는 짧은 제목이어도 인정
-                                const isSubtitleForm = myTitle.startsWith(recTitle) && /^[:：\-–~]/.test(myTitle.slice(recTitle.length));
-
-                                if (minLen <= 1) {
-                                    score = 0;
-                                } else if (isSubtitleForm) {
-                                    score = 85;
-                                } else if (rec.isHero && myTitle.startsWith(recTitle)) {
-                                    score = 80; // 히어로는 앞부분 일치만으로도 인정
-                                } else if (minLen <= 2 && myTitle !== recTitle) {
-                                    score = 0; 
-                                } else if (maxLen >= 5 && minLen <= 3) {
-                                    score = 0; 
-                                } else {
-                                    score = 70 + ((minLen / maxLen) * 20);
-                                }
-                            }
-
-                            const baseTitleScore = score; // 🦸 [추가] 제목만으로 받은 점수 (히어로 보호용)
-                            
-                            // 2. 기본 점수를 받은 후보들에 한해 가산점/페널티 적용
-                            if (score > 0) {
-                                // 💡 [위치 수정] 타겟 의도에 따른 키즈 가산점/감점 보정
-                                if (isTargetKids && isDbKids) {
-                                    score += 30; // 어린이 대상 큐레이션일 경우 뽀로로 등에 30점 추가
-                                } else if (isTargetKids && !isDbKids && !myMetaType.includes("애니") && !mySubCategory.includes("애니")) {
-                                    score -= 30; // 어린이 타겟인데 성인/일반 콘텐츠가 나오면 30점 감점
-                                }
-                            
-                                // [1] 메타 유형 기반 직관적 장르 1:1 매칭
-                                // (콘텐츠메타유형 헤더 값 자체를 신뢰하여 판별)
-                                const isDbMovie = myMetaType.includes("영화");
-                                const isDbSeries = myMetaType.includes("드라마") || myMetaType.includes("시리즈");
-                                const isDbEnter = myMetaType.includes("예능") || myMetaType.includes("오락");
-                                const isDbDocu = myMetaType.includes("교양") || myMetaType.includes("다큐");
-                            
-                                let genreScore = 0;
-                                const targetType = rec.targetType;
-                            
-                                if (targetType === "movie" && isDbMovie) genreScore += 10;
-                                else if ((targetType === "series" || targetType === "drama") && isDbSeries) genreScore += 10;
-                                else if (targetType === "entertainment" && isDbEnter) genreScore += 10;
-                                else if (targetType === "documentary" && isDbDocu) genreScore += 10;
-                                else if (targetType === "kids") {
-                                    // 💡 [추가된 부분] kids 타입은 위에서 이미 +30/-30 처리를 했으므로 여기서 추가 감점을 하지 않고 패스합니다.
-                                    genreScore += 0; 
-                                }
-                                else genreScore -= 30; // 💡 장르가 다르면 확실하게 쳐냄 (영화 찾는데 예능 나오는 것 방지)
-                            
-                                score += genreScore;
-                            
-                                // [2] 지역(국내/해외) 판별 룰 고도화 (타이틀 매핑 보조 역할)
-                                // 💡 제안하신 룰 적용: 서브카테고리/카테고리에 '시리즈/해외시리즈', 'CJ/중화TV', '해외영화' 등이 포함된 경우
-                                const isDbForeign = mySubCategory.includes("해외") || myCategory.includes("해외") || 
-                                                    mySubCategory.includes("중화") || myCategory.includes("중화") ||
-                                                    mySubCategory.includes("AXN") || mySubCategory.includes("채널W"); // 필요시 해외 채널 추가
-                            
-                                // 💡 보완 제안: 지상파, 종편 등 확실한 한국 콘텐츠 보호
-                                const isDbDomestic = mySubCategory.includes("한국") || mySubCategory.includes("국내") || 
-                                                     myCategory.includes("지상파") || myCategory.includes("종편") || myCategory.includes("EBS");
-                            
-                                if (recRegion === "해외") {
-                                    if (isDbForeign) score += 20; // 쌍방 해외면 보너스
-                                    else if (isDbDomestic) score -= 40; // 해외 찾는데 확실한 국내가 나오면 강력 페널티
-                                    else score -= 10; // (분류가 애매한 일반 애니메이션 등은 타이틀 점수로 승부하도록 약한 페널티만)
-                                } else { 
-                                    // AI 타겟이 국내(기본값)일 때
-                                    if (isDbForeign) score -= 40; // 국내 찾는데 확실한 해외가 나오면 강력 페널티
-                                    else if (isDbDomestic) score += 10; // 쌍방 국내면 소소한 보너스
-                                }
-                                
-                                if (/\[UHD\]|\(파일럿\)|\[가치봄\]|\[수어영화\]/i.test(rawTitle)) score -= 2;
-
-                                // 🦸 [추가] 히어로는 장르·지역 감점으로 탈락하지 않도록 제목 점수를 하한으로 보장
-                                if (rec.isHero) score = Math.max(score, baseTitleScore - 1);
-
-                                if (score > highestScore && score >= 60) {
-                                    highestScore = score;
-                                    bestMatch = item;
-                                }
-                            }
-                        });
-
-                        if (bestMatch) {
-                            usedDbIds.add(bestMatch.id);
-                            finalCandidates.push({ 
-                                ...bestMatch, 
-                                score: highestScore, 
-                                aiReason: rec.reason, 
-                                aiTargetTitle: rec.rawTitle,
-                                prices: [bestMatch.price], 
-                                minPrice: bestMatch.price,
-                                startDate: defaultStart,
-                                endDate: defaultEnd
-                            });
-                        }
-                    });
-
-                    finalCandidates.sort((a, b) => {
-                        // 만약 두 아이템이 모두 AI 추천에서 온 것이라면, 순서 비교
-                        const indexA = normalizedRecs.findIndex(r => r.rawTitle === a.aiTargetTitle);
-                        const indexB = normalizedRecs.findIndex(r => r.rawTitle === b.aiTargetTitle);
-                        
-                        if (indexA !== -1 && indexB !== -1) {
-                            return indexA - indexB; // AI가 준 순서 그대로 배치
-                        }
-                        return b.score - a.score; // AI 추천이 아닌 경우 점수 정렬
-                    });
+                    // 💬 [추가] 대화형 수정의 시작점: 최초 요청과 AI 결과 요약을 첫 대화로 기록
+                    setCurationQuery(targetQuery);
+                    setChatTurns([
+                        { role: 'user', text: targetQuery },
+                        { role: 'model', text: `${aiResponse.strategy || '추천 리스트를 만들었습니다.'} (추천 ${normalizedRecs.length}건 중 ${finalCandidates.length}건 매칭${unmatched.length ? `, ${unmatched.length}건은 B tv에서 못 찾음` : ''})` }
+                    ]);
+                    setAiSuggestions(Array.isArray(aiResponse.suggestions) ? aiResponse.suggestions : []);
+                    setRefineText("");
                     const finalSlicedCandidates = finalCandidates.slice(0, 50);
                     setOriginalResults(finalSlicedCandidates);
                     
                    // [수정] 현재 필터가 켜져 있다면 즉시 필터링 적용, 아니면 전체 노출
                     if (hasActiveFilters) {
-                        const filtered = finalCandidates.filter(item => {
-                            const cat = String(item.category || item['카테고리구분_메타'] || "");
-                            const subCat = String(item.subCategory || item['서브카테고리구분(메타)'] || "");
-                            const meta = String(item.metaType || item['콘텐츠메타유형'] || "");
-                            const price = Number(item.price || item.minPrice || item['PPV판매가격'] || 0);
-                            const prod = String(item.products || item.productsName || item['콘텐츠상품명'] || ""); 
-                            const nScreen = String(item.nScreen || item.nscreen || item['N스크린여부'] || item['ⁿN스크린여부'] || "NO").toUpperCase().trim();
-                    
-                            if (!includeRestricted) {
-                                if (cat.includes('성인') || cat === '기타' || cat.includes('adult') || cat.includes('etc')) return false;
-                            }
-                            if (selectedGenres.length > 0) {
-                                const isMatch = selectedGenres.some(g => cat.includes(g) || subCat.includes(g));
-                                if (!isMatch) return false;
-                            }
-                            if (selectedMetaTypes.length > 0) {
-                                const isMatch = selectedMetaTypes.some(t => meta.includes(t));
-                                if (!isMatch) return false;
-                            }
-                            if (priceType === 'free' && price > 0) return false;
-                            if (priceType === 'paid') {
-                                if (price === 0) return false;
-                                if (price < minPrice) return false;
-                            }
-                            if (selectedSubscriptions.length > 0) {
-                                const itemMappedSubs = getMappedSubscriptions(prod);
-                                const hasMatch = selectedSubscriptions.some(sub => itemMappedSubs.includes(sub));
-                                if (!hasMatch) return false;
-                            }
-                            if (onlyMobile) {
-                                if (nScreen !== "YES") return false; 
-                            }        
-                            return true;
-                        });
+                        const filtered = finalCandidates.filter(passesActiveFilters);
                         setResults(sortItems(filtered));
                     } else {
                         setResults(sortItems(finalCandidates));
@@ -1407,6 +1837,177 @@
                 } finally {
                     setIsSearching(false);
                 }
+            };
+
+            // 💬 [추가] 대화형 수정: 현재 화면 리스트 + 매칭 실패 + 이전 대화를 함께 보내고, AI가 준 추가/제거만 반영
+            //   - 담당자가 직접 지우거나 추가·정렬·일시 수정한 결과는 그대로 유지
+            //   - 새로 추가된 작품은 같은 매칭 엔진을 거쳐 리스트 맨 뒤에 붙음
+            const handleRefine = async (instructionArg) => {
+                const instruction = String(instructionArg !== undefined ? instructionArg : refineText).trim();
+                if (!instruction || isRefining) return;
+
+                setIsRefining(true);
+                setPendingInstruction(instruction);
+                const listSnapshot = results;
+                const keyToId = new Map();
+                const currentList = listSnapshot.map((it, i) => {
+                    const key = `#${i + 1}`;
+                    keyToId.set(key, it.id);
+                    return {
+                        key, title: it.title, aiTitle: it.aiTargetTitle || '', metaType: it.metaType || '',
+                        manual: !!(it.isManualAdd || it.isManual), hero: !!it.isHero
+                    };
+                });
+
+                try {
+                    const json = await gasPost({
+                        mode: 'refine',
+                        query: curationQuery || query,
+                        instruction,
+                        blockTitle,
+                        history: chatTurns.slice(-8),
+                        currentList,
+                        unmatched: unmatchedRecs.map(r => ({ title: r.rawTitle, type: r.targetType, region: r.region }))
+                    });
+                    if (json.status !== 'success') throw new Error(json.message || '응답 오류');
+
+                    // 1) 제거
+                    const removeIds = new Set((json.remove || []).map(k => keyToId.get(k)).filter(Boolean));
+
+                    // 2) 추가: 남는 리스트에 있는 ID는 제외하고 매칭
+                    const kept = listSnapshot.filter(it => !removeIds.has(it.id));
+                    const keptIds = kept.map(it => it.id);
+                    const addRecs = normalizeAiRecs(json.add || [], curationQuery || query);
+                    const { matched, unmatched } = matchRecsToDb(addRecs, curationQuery || query, keptIds);
+                    // 이미 리스트에 있는 작품의 다른 판본('파묘' ↔ '파묘[수어영화]')은 중복이므로 제외
+                    const baseKey = (t) => String(t || '').replace(/\(.*?\)|\[.*?\]/g, '').replace(/\s/g, '').toLowerCase();
+                    const keptKeys = new Set(kept.map(it => baseKey(it.title)));
+                    const added = matched
+                        .filter(it => { const k = baseKey(it.title); if (keptKeys.has(k)) return false; keptKeys.add(k); return true; })
+                        .map(it => ({ ...it, isRefineAdd: true }));
+                    const visibleAdded = hasActiveFilters ? added.filter(passesActiveFilters) : added;
+
+                    setResults(prev => [...prev.filter(it => !removeIds.has(it.id)), ...visibleAdded]);
+                    setOriginalResults(prev => [...prev.filter(it => !removeIds.has(it.id)), ...added]);
+                    setSelectedItems(prev => new Set([...prev].filter(id => !removeIds.has(id))));
+                    setUnmatchedRecs(unmatched);
+                    if (json.strategy) setStrategy(json.strategy);
+                    if (json.blockTitle) setBlockTitle(String(json.blockTitle).replace(/([\u2700-\u27BF]|[\uE000-\uF8FF]|\uD83C[\uDC00-\uDFFF]|\uD83D[\uDC00-\uDFFF]|[\u2011-\u26FF]|\uD83E[\uDD10-\uDDFF]|\uFE0F)/g, '').trim());
+                    setAiSuggestions(Array.isArray(json.suggestions) ? json.suggestions : []);
+
+                    const hidden = added.length - visibleAdded.length;
+                    const summary = `${json.reply} (추가 ${added.length}건${hidden ? `, 필터로 ${hidden}건 숨김` : ''} · 제거 ${removeIds.size}건${unmatched.length ? ` · B tv에서 못 찾음 ${unmatched.length}건` : ''})`;
+                    setChatTurns(prev => [...prev, { role: 'user', text: instruction }, { role: 'model', text: summary }]);
+                    setRefineText("");
+                    showToast(`💬 추가 ${added.length}건 · 제거 ${removeIds.size}건 반영`);
+                } catch (e) {
+                    console.error("Refine Error:", e);
+                    showToast("⚠️ 수정 요청 실패: " + e.message);
+                } finally {
+                    setIsRefining(false);
+                    setPendingInstruction("");
+                }
+            };
+
+            // 🗂️ [추가] 편성 이력 저장 (EUXP·RACE 반영 / 엑셀 다운로드 / ID 복사 시 자동)
+            //   - 같은 큐레이션(historyId)에서 여러 번 저장하면 기록 1건을 최신 상태로 갱신
+            //   - 저장 실패는 작업을 막지 않음 (로그인 만료면 다시 로그인한 뒤 자동 재시도)
+            const pendingHistoryRef = useRef(null);
+            const itemSource = (it) => it.isRefineAdd ? '대화' : (it.isManualAdd || it.isManual) ? '수동' : it.isFromHistory ? '불러오기' : 'AI';
+            const formatForSheet = (isoStr) => (isoStr ? String(isoStr).replace("T", " ").substring(0, 16) : "");
+
+            const postHistory = (history) => {
+                if (!auth) { pendingHistoryRef.current = history; return; }
+                inflightHistorySave = gasPost({ mode: 'save_history', token: auth.token, history })
+                    .then(j => {
+                        if (j.code === 'AUTH') {
+                            pendingHistoryRef.current = history;
+                            setAuth(null);
+                            showToast('🔐 로그인이 만료되었습니다. 다시 로그인하면 이력이 저장됩니다.');
+                        } else if (j.status !== 'success') {
+                            console.warn('편성 이력 저장 실패:', j.message);
+                        }
+                    })
+                    .catch(e => console.warn('편성 이력 저장 실패:', e));
+            };
+
+            useEffect(() => {
+                if (auth && pendingHistoryRef.current) {
+                    const h = pendingHistoryRef.current;
+                    pendingHistoryRef.current = null;
+                    postHistory(h);
+                }
+            }, [auth]);
+
+            const saveHistory = (action) => {
+                if (results.length === 0) return;
+                let hid = historyId;
+                if (!hid) { hid = newHistoryId(); setHistoryId(hid); }
+                postHistory({
+                    id: hid, parentId: parentHistoryId, action,
+                    query: curationQuery || query, blockTitle, strategy,
+                    preset: selectedPreset, libId: targetLibrary, raceId: targetRaceId,
+                    chat: chatTurns,
+                    items: results.map(it => ({
+                        id: it.id, title: it.title, metaType: it.metaType, source: itemSource(it),
+                        aiTitle: it.aiTargetTitle || '', startDate: formatForSheet(it.startDate), endDate: formatForSheet(it.endDate)
+                    }))
+                });
+            };
+
+            // 🗂️ [추가] 편성 이력 화면 열기/닫기
+            const openHistoryView = () => {
+                if (viewState === 'history') return;
+                setPrevViewState(viewState === 'thinking' ? 'idle' : viewState);
+                setViewState('history');
+            };
+            const closeHistoryView = () => setViewState(prevViewState || 'idle');
+
+            // 🗂️ [추가] 이력 불러오기 → 결과 화면에서 수정·재전송 (새 이력으로 저장, 원본 이력 ID 연결)
+            const loadFromHistory = ({ session, items }) => {
+                const { start, end } = getDefaultDates();
+                const toInput = (s) => { const m = String(s || '').match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/); return m ? `${m[1]}T${m[2]}` : ''; };
+                const loaded = items.map(h => {
+                    const db = dbById.get(h.id);
+                    const base = db
+                        ? { ...db, prices: [db.price], minPrice: db.price }
+                        : { id: h.id, title: h.title || `(${h.id})`, metaType: h.metaType, category: '', subCategory: '', price: 0, prices: [0], minPrice: 0, missingInDb: true };
+                    return {
+                        ...base,
+                        aiTargetTitle: h.aiTitle || undefined,
+                        startDate: toInput(h.startDate) || start,
+                        endDate: toInput(h.endDate) || end,
+                        isFromHistory: true,
+                    };
+                });
+
+                setResults(loaded);
+                setOriginalResults(loaded);
+                setSelectedItems(new Set());
+                setSortMode('default');
+                setQuery(session.query || '');
+                setCurationQuery(session.query || '');
+                setBlockTitle(session.blockTitle || '');
+                setStrategy(session.strategy || '');
+
+                const preset = presetMappings.find(p => p.label === session.preset);
+                setSelectedPreset(preset ? preset.label : '');
+                setTargetLibrary(session.libId || '');
+                setTargetRaceId(session.raceId || '');
+
+                setHistoryId(newHistoryId());
+                setParentHistoryId(session.id);
+                setChatTurns([
+                    { role: 'user', text: session.query || '(검색어 없음)' },
+                    { role: 'model', text: `${session.lastSaved} ${session.userName}님의 편성 이력에서 불러온 리스트입니다. (${loaded.length}건)` }
+                ]);
+                setAiSuggestions([]);
+                setUnmatchedRecs([]);
+                setRefineText("");
+                setViewState('result');
+
+                const missing = loaded.filter(it => it.missingInDb).length;
+                showToast(`🗂️ 이력 불러오기 완료 (${loaded.length}건${missing ? `, 현재 DB에 없는 ${missing}건 포함` : ''})`);
             };
 
             const applyFilters = (sourceData = originalResults) => {
@@ -1690,6 +2291,7 @@
                 // 4. 파일 다운로드 실행
                 const fileName = `AI_Curator_Result_${new Date().toISOString().slice(0,10)}.xlsx`;
                 XLSX.writeFile(wb, fileName);
+                saveHistory('엑셀'); // 🗂️ [추가]
                 
                 showToast("✅ 엑셀 파일 다운로드가 완료되었습니다.");
             };
@@ -1746,6 +2348,7 @@
                 document.execCommand('copy');
                 document.body.removeChild(textArea);
                 setCopied(true);
+                saveHistory('복사'); // 🗂️ [추가]
                 showToast(`ID ${results.length}건 복사 완료`);
                 setTimeout(() => setCopied(false), 2000);
             };
@@ -1799,6 +2402,7 @@
                     fileName: `EUXP_일괄편성_${new Date().toISOString().slice(0,10)}.xlsx`
                 };
                 window.postMessage({ type: "SEND_TO_EUXP", data: payload }, "*");
+                saveHistory('전송'); // 🗂️ [추가]
                 showToast("🚀 EUXP & RACE 연동 전송 중...");
             };
 
@@ -1823,6 +2427,20 @@
                 };
                 
                 window.postMessage({ type: "SEND_TO_EUXP", data: payload }, "*");
+
+                // 🗂️ [추가] 수동 다이렉트 전송도 별도 이력 1건으로 기록
+                postHistory({
+                    id: newHistoryId(), parentId: "", action: '전송',
+                    query: '(EUXP 수동 업데이트)', blockTitle: '', strategy: '',
+                    preset: (presetMappings.find(p => p.libId === manualTargetLib.trim()) || {}).label || '',
+                    libId: manualTargetLib.trim(), raceId: '', chat: [],
+                    items: manualItems.map(it => {
+                        const db = dbById.get(it.id);
+                        return { id: it.id, title: db ? db.title : '', metaType: db ? db.metaType : '', source: '수동', aiTitle: '',
+                                 startDate: formatForSheet(it.startDate), endDate: formatForSheet(it.endDate) };
+                    })
+                });
+
                 setShowManualModal(false);
                 setManualIds("");
                 setManualTargetLib("");
@@ -1838,6 +2456,11 @@
             };
 
             // ---------------- UI RENDER ----------------
+
+            // 🔐 [추가] 로그인 전에는 로그인 화면만 (데이터는 뒤에서 미리 받아 둠)
+            if (!auth) {
+                return <LoginScreen onLogin={setAuth} />;
+            }
 
             if (isLoadingData) {
                 return (
@@ -1896,7 +2519,7 @@
                             </div>
                             
                             {/* 3. 우측 컨트롤 영역 */}
-                            <div className="flex items-center justify-end gap-2 sm:gap-3 shrink-0">
+                            <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-3 shrink-0">
                                 {/* 날씨 영역 (동기화 시간 제거로 버튼 높이 통일) */}
                                 <div className="flex items-center gap-1.5 px-3 py-2 bg-sky-50 text-sky-700 rounded-xl text-xs font-bold border border-sky-100 whitespace-nowrap">
                                     {getWeatherIcon(context.weather)} 
@@ -1928,6 +2551,27 @@
                                         {dbData.length.toLocaleString()}
                                     </span>
                                 </div>
+
+                                {/* 🗂️ [추가] 편성 이력 */}
+                                <button
+                                    onClick={openHistoryView}
+                                    title="편성 이력"
+                                    aria-label="편성 이력"
+                                    className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border transition-colors ${viewState === 'history' ? 'bg-slate-800 border-slate-800 text-white' : 'bg-white border-gray-200 text-slate-700 hover:bg-gray-50'}`}
+                                >
+                                    <CalendarClock size={14} />
+                                    <span className="text-xs font-bold hidden xl:inline-block">편성 이력</span>
+                                </button>
+
+                                {/* 🔐 [추가] 로그인 사용자 */}
+                                <button
+                                    onClick={handleLogout}
+                                    title={`${auth.name} (${auth.id}) · 클릭하면 로그아웃`}
+                                    className="flex items-center gap-1.5 pl-1.5 pr-3 py-1.5 rounded-xl border border-gray-200 bg-white hover:bg-gray-50 transition-colors"
+                                >
+                                    <span className="w-6 h-6 rounded-lg bg-blue-600 text-white text-[11px] font-bold flex items-center justify-center">{String(auth.name || '?').slice(0, 1)}</span>
+                                    <span className="text-xs font-bold text-slate-700 hidden md:inline-block max-w-[80px] truncate">{auth.name}</span>
+                                </button>
                             </div>
                         </div>
                     </header>
@@ -2295,6 +2939,17 @@
                             </div>
                         )}
 
+                        {/* 🗂️ [추가] 편성 이력 View */}
+                        {viewState === "history" && (
+                            <HistoryView
+                                auth={auth}
+                                posterById={posterById}
+                                onLoad={loadFromHistory}
+                                onClose={closeHistoryView}
+                                onAuthExpired={() => { setAuth(null); showToast('🔐 로그인이 만료되었습니다. 다시 로그인해 주세요.'); }}
+                            />
+                        )}
+
                         {/* Result View */}
                         {viewState === "result" && (
                             <div className="space-y-5 animate-slide-up w-full max-w-[1600px] mx-auto px-2 mt-8" ref={resultRef}>
@@ -2363,6 +3018,144 @@
                                                     </button>
                                                 </>
                                             )}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* 💬 [수정] 대화형 큐레이션 패널 (대화 기록은 접고 펼치기, 입력·제안은 항상 노출) */}
+                                <div className="rounded-2xl border border-indigo-100 bg-gradient-to-b from-indigo-50/70 via-white to-white shadow-sm overflow-hidden">
+                                    {/* 헤더 */}
+                                    <div className="flex items-center justify-between gap-3 px-4 pt-3.5 pb-2">
+                                        <div className="flex items-center gap-2.5 min-w-0">
+                                            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-violet-500 to-indigo-600 text-white flex items-center justify-center shadow-sm shadow-indigo-200 shrink-0">
+                                                <Sparkles size={15} fill="currentColor" />
+                                            </div>
+                                            <div className="min-w-0">
+                                                <h4 className="font-bold text-gray-900 text-sm leading-tight">AI 큐레이터와 이어서 다듬기</h4>
+                                                <p className="text-[11px] text-gray-400 truncate">지금 리스트를 함께 보내고, AI가 정한 추가·제거만 반영합니다</p>
+                                            </div>
+                                        </div>
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                            {unmatchedRecs.length > 0 && (
+                                                <span className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">못 찾음 {unmatchedRecs.length}</span>
+                                            )}
+                                            {chatTurns.length > 2 && (
+                                                <button
+                                                    onClick={() => setShowChatLog(v => !v)}
+                                                    className={`flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-full border transition-colors ${showChatLog ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-indigo-600 border-indigo-200 hover:bg-indigo-50'}`}
+                                                >
+                                                    대화 {(chatTurns.length - 2) / 2}회
+                                                    <span className={`inline-block transition-transform ${showChatLog ? 'rotate-180' : ''}`}>▾</span>
+                                                </button>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    <div className="px-4 pb-4 space-y-3">
+                                        {/* 대화 기록 (펼친 상태) */}
+                                        {showChatLog && chatTurns.length > 2 && (
+                                            <div ref={chatScrollRef} className="max-h-64 overflow-y-auto space-y-2.5 rounded-xl bg-white/80 border border-indigo-50 p-3">
+                                                <div className="text-center">
+                                                    <span className="text-[10px] font-bold text-gray-400 bg-gray-50 border border-gray-100 px-2.5 py-0.5 rounded-full">기획 의도 · {chatTurns[0].text}</span>
+                                                </div>
+                                                {chatTurns.slice(2).map((t, i) => (
+                                                    t.role === 'user' ? (
+                                                        <div key={i} className="flex justify-end">
+                                                            <div className="max-w-[80%] text-xs leading-relaxed text-white bg-indigo-600 px-3 py-2 rounded-2xl rounded-br-md shadow-sm">{t.text}</div>
+                                                        </div>
+                                                    ) : (
+                                                        <div key={i} className="flex items-end gap-2">
+                                                            <div className="w-6 h-6 rounded-lg bg-indigo-100 text-indigo-600 flex items-center justify-center shrink-0"><Sparkles size={12} /></div>
+                                                            <div className="max-w-[80%] text-xs leading-relaxed text-gray-700 bg-white border border-gray-100 px-3 py-2 rounded-2xl rounded-bl-md shadow-sm">{t.text}</div>
+                                                        </div>
+                                                    )
+                                                ))}
+                                                {isRefining && pendingInstruction && (
+                                                    <div className="flex justify-end">
+                                                        <div className="max-w-[80%] text-xs leading-relaxed text-white bg-indigo-400 px-3 py-2 rounded-2xl rounded-br-md">{pendingInstruction}</div>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
+
+                                        {/* 접힌 상태: 마지막 AI 답변 한 줄 */}
+                                        {!showChatLog && chatTurns.length > 2 && chatTurns[chatTurns.length - 1].role === 'model' && !isRefining && (
+                                            <button
+                                                onClick={() => setShowChatLog(true)}
+                                                className="w-full flex items-start gap-2 text-left text-xs text-gray-700 bg-white border border-indigo-50 rounded-xl px-3 py-2 hover:border-indigo-200 transition-colors"
+                                            >
+                                                <Sparkles size={12} className="text-indigo-500 shrink-0 mt-0.5" />
+                                                <span className="flex-1 min-w-0 line-clamp-2 leading-relaxed">{chatTurns[chatTurns.length - 1].text}</span>
+                                            </button>
+                                        )}
+
+                                        {/* 응답 대기 */}
+                                        {isRefining && (
+                                            <div className="flex items-center gap-2 text-xs text-indigo-700 bg-indigo-50 border border-indigo-100 rounded-xl px-3 py-2">
+                                                <span className="flex gap-1">
+                                                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-bounce" style={{ animationDelay: '0ms' }}></span>
+                                                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-bounce" style={{ animationDelay: '150ms' }}></span>
+                                                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-bounce" style={{ animationDelay: '300ms' }}></span>
+                                                </span>
+                                                <span className="truncate">AI가 리스트를 다듬는 중… <span className="text-indigo-400">“{pendingInstruction}”</span></span>
+                                            </div>
+                                        )}
+
+                                        {/* 매칭 실패 */}
+                                        {unmatchedRecs.length > 0 && !isRefining && (
+                                            <div className="rounded-xl bg-amber-50/70 border border-amber-100 px-3 py-2.5">
+                                                <div className="flex items-center justify-between gap-2 mb-1.5">
+                                                    <span className="flex items-center gap-1.5 text-xs font-bold text-amber-800">
+                                                        <AlertTriangle size={13} className="text-amber-500" /> B tv에서 못 찾은 추천 {unmatchedRecs.length}건
+                                                    </span>
+                                                    <button
+                                                        onClick={() => handleRefine('매칭 실패 목록의 작품 대신, B tv에 실제로 편성돼 있을 만한 비슷한 작품으로 대안을 추천해줘.')}
+                                                        className="shrink-0 text-[11px] font-bold text-white bg-amber-500 px-2.5 py-1 rounded-lg hover:bg-amber-600 transition-colors"
+                                                    >대안 추천받기</button>
+                                                </div>
+                                                <div className="flex flex-wrap gap-1">
+                                                    {unmatchedRecs.slice(0, 12).map((r, i) => (
+                                                        <span key={i} className="text-[10px] text-amber-800 bg-white border border-amber-200 px-1.5 py-0.5 rounded">{r.rawTitle}</span>
+                                                    ))}
+                                                    {unmatchedRecs.length > 12 && <span className="text-[10px] text-amber-700 px-1 py-0.5">외 {unmatchedRecs.length - 12}건</span>}
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        {/* 다음 요청 제안 */}
+                                        {aiSuggestions.length > 0 && !isRefining && (
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                <span className="text-[10px] font-bold text-gray-400 mr-0.5">이어서 해볼 만한 요청</span>
+                                                {aiSuggestions.map((s, i) => (
+                                                    <button
+                                                        key={i}
+                                                        onClick={() => handleRefine(s.request)}
+                                                        title={s.request}
+                                                        className="text-[11px] font-bold text-indigo-700 bg-white border border-indigo-200 px-2.5 py-1 rounded-full hover:bg-indigo-600 hover:text-white hover:border-indigo-600 transition-colors"
+                                                    >{s.label}</button>
+                                                ))}
+                                            </div>
+                                        )}
+
+                                        {/* 입력창 */}
+                                        <div className="flex items-center gap-2 bg-white border border-gray-200 rounded-full pl-4 pr-1.5 py-1 shadow-sm focus-within:border-indigo-400 focus-within:ring-4 focus-within:ring-indigo-100 transition-all">
+                                            <input
+                                                type="text"
+                                                value={refineText}
+                                                onChange={(e) => setRefineText(e.target.value)}
+                                                onKeyDown={(e) => { if (e.nativeEvent.isComposing) return; if (e.key === 'Enter') handleRefine(); }}
+                                                disabled={isRefining}
+                                                placeholder="예) 예능은 빼고 해외 스릴러 영화 5편 더 넣어줘"
+                                                className="flex-1 min-w-0 bg-transparent py-2 text-sm outline-none text-gray-700 placeholder:text-gray-400 disabled:opacity-60"
+                                            />
+                                            <button
+                                                onClick={() => handleRefine()}
+                                                disabled={isRefining || !refineText.trim()}
+                                                title="요청 보내기"
+                                                className="shrink-0 w-9 h-9 rounded-full flex items-center justify-center text-white bg-indigo-600 hover:bg-indigo-700 disabled:bg-gray-200 disabled:text-gray-400 transition-colors"
+                                            >
+                                                {isRefining ? <RotateCcw size={15} className="animate-spin" /> : <ArrowRight size={16} />}
+                                            </button>
                                         </div>
                                     </div>
                                 </div>
@@ -2456,6 +3249,14 @@
                                                                 {/* 기존 태그 영역을 아래 코드로 통째로 교체 */}
                                                                 <div className="flex items-center gap-1.5 flex-wrap mt-1">
                                                                     
+                                                                    {/* 💬 [추가] 대화형 수정으로 들어온 항목 표시 */}
+                                                                    {item.isRefineAdd && (
+                                                                        <span className="text-[10px] bg-indigo-50 text-indigo-600 border border-indigo-200 px-1.5 py-0.5 rounded font-bold">💬 대화로 추가</span>
+                                                                    )}
+                                                                    {/* 🗂️ [추가] 이력에서 불러왔는데 지금 편성타이틀 DB에 없는 콘텐츠 */}
+                                                                    {item.missingInDb && (
+                                                                        <span className="text-[10px] bg-rose-50 text-rose-600 border border-rose-200 px-1.5 py-0.5 rounded font-bold">⚠️ 현재 DB에 없음</span>
+                                                                    )}
                                                                     {/* 1. 메타유형, 서브카테고리, 카테고리 (기존) */}
                                                                     {item.metaType && (
                                                                         <span className="text-[10px] bg-green-50 text-green-600 border border-green-200 px-1.5 py-0.5 rounded font-bold">{item.metaType}</span>
