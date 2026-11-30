@@ -919,7 +919,7 @@
         // =====================================================================
         // 📦 [추가] 편성타이틀 업데이트 (관리자): 파일 첨부·붙여넣기 → 열 맞추기 → 검증 → 반영
         // =====================================================================
-        const TITLE_CHUNK_ROWS = 2000;
+        const TITLE_CHUNK_ROWS = 4000;   // 7.5만 줄 ≈ 19번 (한 번에 약 0.8MB, 서버 한도 5,000줄)
         const normHeader = (s) => String(s == null ? '' : s).replace(/[ⁿ\s_()\[\]·.\-/]/g, '').toLowerCase();
         // 편성타이틀 열(머리글 정리값) → 다른 파일에서 쓰일 법한 이름들
         const TITLE_ALIASES = {
@@ -1088,12 +1088,14 @@
 
             // 반영 응답이 끊겨도(시간 초과 등) 서버에서는 끝났을 수 있으므로, 결과를 몇 분간 다시 물어봄
             const waitForApply = async (sessionId) => {
+                let unknown = 0;
                 for (let i = 0; i < 30; i++) {
                     await new Promise(r => setTimeout(r, 10000));
                     try {
                         const s = await call({ mode: 'title_import_status', sessionId });
                         if (s.state === 'done') return s;
-                        if (s.state === 'unknown') break;
+                        // 기록도 임시 시트도 없음: 마무리 중일 수 있어 몇 번 더 물어봄
+                        if (s.state === 'unknown' && ++unknown >= 4) break;
                     } catch (e) { if (e.server) break; }
                 }
                 return null;
