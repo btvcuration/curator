@@ -4391,6 +4391,20 @@
                 return () => { cancelled = true; };
             }, [auth && auth.token]);
 
+            // 📡 [추가] 확장 프로그램(v5.0)의 RACE API 백그라운드 진행 상황 / 완료 알림 수신
+            useEffect(() => {
+                const onExtMessage = (ev) => {
+                    if (ev.source !== window || !ev.data) return;
+                    if (ev.data.type === "RACE_V2_PROGRESS" && ev.data.message) {
+                        showToast(ev.data.message);
+                    } else if (ev.data.type === "RACE_V2_RESULT" && ev.data.summary) {
+                        showToast(ev.data.summary);
+                    }
+                };
+                window.addEventListener("message", onExtMessage);
+                return () => window.removeEventListener("message", onExtMessage);
+            }, []);
+
             useEffect(() => {
                 const initApp = async () => {
                     setIsLoadingData(true);

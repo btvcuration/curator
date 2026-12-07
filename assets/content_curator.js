@@ -1,9 +1,10 @@
-// content_curator.js (v4.0.3)
-console.log("🟢 [AI Curator] 익스텐션 감지 스크립트 로드됨 (v4.0.3)");
+// content_curator.js (v5.0)
+console.log("🟢 [AI Curator] 익스텐션 감지 스크립트 로드됨 (v5.0 - RACE Pure API)");
 try {
-    document.documentElement.dataset.euxpExtVersion = "4.0.3";
+    document.documentElement.dataset.euxpExtVersion = "5.0";
 } catch (e) {}
 
+// 웹페이지(React) -> 백그라운드(EUXP 실행 요청)
 window.addEventListener("message", (event) => {
     if (event.source !== window) return;
     if (!event.data || event.data.type !== "SEND_TO_EUXP") return;
@@ -38,7 +39,7 @@ window.addEventListener("message", (event) => {
                     return;
                 }
                 window.postMessage(
-                    { type: "EUXP_EXTENSION_ACK", ok: true, version: res?.version || "4.0.1" },
+                    { type: "EUXP_EXTENSION_ACK", ok: true, version: res?.version || "5.0" },
                     "*"
                 );
             }
@@ -49,3 +50,18 @@ window.addEventListener("message", (event) => {
         notifyReload();
     }
 });
+
+// 백그라운드 -> 웹페이지(RACE API 진행 상황 및 최종 완료 알림)
+if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
+    chrome.runtime.onMessage.addListener((msg) => {
+        if (!msg) return;
+        if (msg.type === "RACE_V2_PROGRESS") {
+            window.postMessage({ type: "RACE_V2_PROGRESS", message: msg.message }, "*");
+        } else if (msg.type === "RACE_V2_RESULT") {
+            window.postMessage({ type: "RACE_V2_RESULT", ok: msg.ok, summary: msg.summary }, "*");
+            if (msg.alertText) {
+                alert(msg.alertText);
+            }
+        }
+    });
+}
