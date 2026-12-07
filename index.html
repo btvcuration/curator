@@ -1842,20 +1842,20 @@
                                 <table className="w-full text-left border-collapse text-xs">
                                     <thead>
                                         <tr className="bg-gray-50 border-b border-gray-200 text-gray-500 font-bold">
-                                            <th className="px-3.5 py-2.5 w-14">행</th>
-                                            <th className="px-3.5 py-2.5">상태</th>
+                                            <th className="px-3.5 py-2.5 w-14 whitespace-nowrap">행</th>
+                                            <th className="px-3.5 py-2.5 whitespace-nowrap">상태</th>
                                             <th className="px-3.5 py-2.5">네이버 원본 타이틀 · 편성 정보</th>
                                             <th className="px-3.5 py-2.5">B tv 매핑 (CS ID / 편성 타이틀)</th>
-                                            <th className="px-3.5 py-2.5 text-right">시청률 · 갱신</th>
-                                            <th className="px-3.5 py-2.5 text-right w-36">작업</th>
+                                            <th className="px-3.5 py-2.5 text-right whitespace-nowrap">시청률 · 갱신</th>
+                                            <th className="px-3.5 py-2.5 text-right w-36 whitespace-nowrap">작업</th>
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-gray-100">
                                         {filtered.map(it => (
                                             <tr key={`${it.rowNum}_${it.title}`} className={`hover:bg-slate-50/70 ${it.isDuplicate ? 'bg-rose-50/30' : ''}`}>
-                                                <td className="px-3.5 py-2.5 font-mono text-gray-400">#{it.rowNum}</td>
-                                                <td className="px-3.5 py-2.5">
-                                                    <span className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-bold border ${lcBadge(it.lifecycle)}`}>{it.lifecycle}</span>
+                                                <td className="px-3.5 py-2.5 font-mono text-gray-400 whitespace-nowrap">#{it.rowNum}</td>
+                                                <td className="px-3.5 py-2.5 whitespace-nowrap">
+                                                    <span className={`inline-block whitespace-nowrap px-2 py-0.5 rounded-full text-[11px] font-bold border ${lcBadge(it.lifecycle)}`}>{it.lifecycle}</span>
                                                 </td>
                                                 <td className="px-3.5 py-2.5">
                                                     <div className="flex flex-wrap items-center gap-1.5">
@@ -1906,7 +1906,7 @@
 
                     {/* 매핑·수정 모달 (로컬 편성타이틀 DB 0ms 실시간 검색 포함) */}
                     {editRow && (
-                        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in" onClick={(e) => e.target === e.currentTarget && !busyAction && setEditRow(null)}>
+                        <div className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in" onClick={(e) => e.target === e.currentTarget && !busyAction && setEditRow(null)}>
                             <div className="bg-white w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-3xl shadow-2xl animate-slide-up">
                                 <div className="flex items-start justify-between gap-3 px-6 pt-5 pb-4 border-b border-gray-100">
                                     <div>
@@ -2016,7 +2016,7 @@
         };
 
         // 📨 [추가] 관리자 센터 탭 2: 브리핑 & 실행 제어
-        const AdminBriefingOpsTab = ({ call, showToast }) => {
+        const AdminBriefingOpsTab = ({ call, showToast, onOpenPrompt }) => {
             const [meta, setMeta] = useState(null);
             const [cfg, setCfg] = useState(null);
             const [loading, setLoading] = useState(true);
@@ -2139,13 +2139,24 @@
 
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                             {[
-                                { k: 'weekly', title: '📊 위클리 시청률 브리핑', desc: `최근 ${cfg ? cfg.weeklyDays : 7}일 데이터 · Admin!B2 프롬프트` },
-                                { k: 'daily', title: '🌅 데일리 시청률 브리핑', desc: '어제자 시청률 데이터 · Admin!B3 프롬프트' },
-                                { k: 'trend', title: '🔥 트렌드 모닝 브리핑', desc: `인물 ${cfg ? cfg.trendPersonCount : 3} + 키워드 ${cfg ? cfg.trendViralCount : 3} 픽` },
+                                { k: 'weekly', title: '📊 위클리 시청률 브리핑', desc: `최근 ${cfg ? cfg.weeklyDays : 7}일 데이터 · Admin!B2 프롬프트`, promptKey: 'weekly_briefing' },
+                                { k: 'daily', title: '🌅 데일리 시청률 브리핑', desc: '어제자 시청률 데이터 · Admin!B3 프롬프트', promptKey: 'daily_briefing' },
+                                { k: 'trend', title: '🔥 트렌드 모닝 브리핑', desc: `인물 ${cfg ? cfg.trendPersonCount : 3} + 키워드 ${cfg ? cfg.trendViralCount : 3} 픽`, promptKey: 'trend_person_picks' },
                             ].map(b => (
                                 <div key={b.k} className="rounded-2xl border border-gray-200 bg-slate-50/60 p-4 flex flex-col justify-between gap-3">
                                     <div>
-                                        <div className="text-sm font-bold text-gray-900">{b.title}</div>
+                                        <div className="flex items-center justify-between gap-2">
+                                            <div className="text-sm font-bold text-gray-900">{b.title}</div>
+                                            {onOpenPrompt && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onOpenPrompt(b.promptKey)}
+                                                    className="shrink-0 flex items-center gap-1 text-[11px] font-bold text-violet-700 bg-violet-50 hover:bg-violet-100 border border-violet-200 px-2 py-0.5 rounded-lg"
+                                                >
+                                                    <Edit3 size={11} /> 프롬프트
+                                                </button>
+                                            )}
+                                        </div>
                                         <p className="text-[11px] text-gray-500 mt-0.5">{b.desc}</p>
                                         {b.k === 'trend' && (
                                             <label className="flex items-center gap-1.5 text-[11px] font-bold text-gray-600 mt-2 cursor-pointer">
@@ -2212,7 +2223,7 @@
                                 <div className="flex items-center justify-between gap-2">
                                     <div>
                                         <h3 className="text-base font-bold text-gray-900 flex items-center gap-2"><Sliders size={17} className="text-violet-600" /> 자동 브리핑 설정</h3>
-                                        <p className="text-xs text-gray-500 mt-0.5">매일 아침 자동 체이닝(`job_DailySlackBriefing`) 및 수동 발송에 즉시 반영됩니다.</p>
+                                        <p className="text-xs text-gray-500 mt-0.5">매일 아침 자동 체이닝(2부 브리핑) 및 수동 발송에 즉시 반영됩니다.</p>
                                     </div>
                                 </div>
 
@@ -2349,8 +2360,389 @@
             );
         };
 
-        // ⚙️ [추가] 관리자 센터 메인 컨테이너 (관리자 전용)
+        // 📝 [추가] 관리자 센터 탭 3: 프롬프트 관리 (8종, JSON 스키마 보호 + 기본값 복원 + 미리보기)
+        const AdminPromptsTab = ({ call, showToast, initialKey = '' }) => {
+            const [items, setItems] = useState([]);
+            const [selectedKey, setSelectedKey] = useState(initialKey || 'weekly_briefing');
+            const [draft, setDraft] = useState('');
+            const [loading, setLoading] = useState(true);
+            const [busy, setBusy] = useState('');
+            const [error, setError] = useState('');
+            const [preview, setPreview] = useState(null);
+
+            const loadPrompts = async (keepKey) => {
+                setLoading(true); setError('');
+                try {
+                    const j = await call({ mode: 'admin_prompts_get' });
+                    const list = j.items || [];
+                    setItems(list);
+                    const targetKey = keepKey || initialKey || (list[0] && list[0].key) || 'weekly_briefing';
+                    const hit = list.find(x => x.key === targetKey) || list[0];
+                    if (hit) {
+                        setSelectedKey(hit.key);
+                        setDraft(hit.value || '');
+                    }
+                } catch (e) { setError(e.message); }
+                finally { setLoading(false); }
+            };
+
+            useEffect(() => { loadPrompts(initialKey || selectedKey); }, []);
+            useEffect(() => {
+                if (!initialKey || items.length === 0) return;
+                const hit = items.find(x => x.key === initialKey);
+                if (hit) { setSelectedKey(hit.key); setDraft(hit.value || ''); setPreview(null); }
+            }, [initialKey]);
+
+            const current = items.find(x => x.key === selectedKey) || null;
+            const dirty = current && draft !== current.value;
+
+            const selectPrompt = (it) => {
+                if (dirty && !window.confirm('저장하지 않은 수정 내용이 있습니다. 다른 프롬프트로 이동할까요?')) return;
+                setSelectedKey(it.key);
+                setDraft(it.value || '');
+                setPreview(null);
+                setError('');
+            };
+
+            const savePrompt = async (reset = false) => {
+                if (!current) return;
+                if (reset && !window.confirm(`'${current.label}' 프롬프트를 기본값으로 복원할까요?`)) return;
+                setBusy(reset ? 'reset' : 'save'); setError('');
+                try {
+                    const j = await call({ mode: 'admin_prompts_set', key: current.key, value: draft, reset });
+                    setItems(prev => prev.map(x => x.key === current.key ? {
+                        ...x, value: j.value, customized: j.customized, source: j.customized ? 'config' : (x.adminCell ? 'admin_sheet' : 'default'), updated: j.updated
+                    } : x));
+                    setDraft(j.value || '');
+                    showToast(reset ? `↩️ '${current.label}' 프롬프트를 기본값으로 복원했습니다.` : `✅ '${current.label}' 프롬프트를 저장했습니다.`);
+                } catch (e) { setError(e.message); }
+                finally { setBusy(''); }
+            };
+
+            const runPreview = async () => {
+                if (!current || !current.previewTarget) return;
+                if (dirty && !window.confirm('변경된 내용을 먼저 저장한 뒤 미리보기해야 반영됩니다. 저장하지 않고 현재 저장본으로 미리보기할까요?')) return;
+                setBusy('preview'); setError(''); setPreview(null);
+                try {
+                    const j = await call({ mode: 'admin_briefing_run', target: current.previewTarget, dryRun: true });
+                    setPreview({ message: j.message, itemCount: j.itemCount });
+                    showToast(`👀 '${current.label}' 미리보기를 생성했습니다.`);
+                } catch (e) { setError(e.message); }
+                finally { setBusy(''); }
+            };
+
+            const categories = ['브리핑', '트렌드', '큐레이션'];
+            const sourceBadge = (it) => {
+                if (it.source === 'config') return <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-100 text-violet-700">수정됨</span>;
+                if (it.source === 'admin_sheet') return <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700">Admin!{it.adminCell}</span>;
+                return <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-gray-100 text-gray-500">기본값</span>;
+            };
+
+            if (loading) return <p className="text-sm text-gray-400 py-14 text-center">프롬프트 설정을 불러오는 중…</p>;
+
+            return (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                    {/* 좌측 목록 */}
+                    <div className="lg:col-span-4 bg-white rounded-2xl border border-gray-200 shadow-sm p-4 space-y-4">
+                        <div className="flex items-center justify-between">
+                            <div>
+                                <h3 className="text-sm font-bold text-gray-900">프롬프트 목록 ({items.length})</h3>
+                                <p className="text-[11px] text-gray-400 mt-0.5">Config 시트에 저장 · Admin!B2/B3 자동 동기화</p>
+                            </div>
+                            <button onClick={() => loadPrompts(selectedKey)} className="p-1.5 rounded-lg hover:bg-gray-100 text-gray-500" title="새로고침"><RefreshCw size={13} /></button>
+                        </div>
+
+                        {categories.map(cat => {
+                            const list = items.filter(x => x.category === cat);
+                            if (list.length === 0) return null;
+                            return (
+                                <div key={cat} className="space-y-1.5">
+                                    <div className="text-[11px] font-extrabold text-gray-400 uppercase px-1">{cat}</div>
+                                    {list.map(it => {
+                                        const active = it.key === selectedKey;
+                                        return (
+                                            <button
+                                                key={it.key}
+                                                onClick={() => selectPrompt(it)}
+                                                className={`w-full text-left rounded-xl border px-3 py-2.5 transition-all ${active ? 'bg-slate-900 border-slate-900 text-white shadow-sm' : 'bg-gray-50/70 border-gray-200 hover:bg-gray-100 text-gray-800'}`}
+                                            >
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <span className="text-xs font-bold truncate">{it.label}</span>
+                                                    {active ? <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white/15 text-white shrink-0">{it.source === 'config' ? '수정됨' : it.source === 'admin_sheet' ? `Admin!${it.adminCell}` : '기본값'}</span> : sourceBadge(it)}
+                                                </div>
+                                                <p className={`text-[11px] mt-0.5 truncate ${active ? 'text-slate-300' : 'text-gray-500'}`}>{it.desc}</p>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            );
+                        })}
+                    </div>
+
+                    {/* 우측 편집기 */}
+                    <div className="lg:col-span-8 bg-white rounded-2xl border border-gray-200 shadow-sm p-5 space-y-4">
+                        {error && <p className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5">{error}</p>}
+                        {current && (
+                            <>
+                                <div className="flex flex-wrap items-start justify-between gap-2">
+                                    <div>
+                                        <div className="flex items-center gap-2">
+                                            <h3 className="text-base font-bold text-gray-900">{current.label}</h3>
+                                            {sourceBadge(current)}
+                                            {dirty && <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">미저장 변경</span>}
+                                        </div>
+                                        <p className="text-xs text-gray-500 mt-0.5">{current.desc}</p>
+                                    </div>
+                                    {current.previewTarget && (
+                                        <button
+                                            onClick={runPreview}
+                                            disabled={!!busy}
+                                            className="flex items-center gap-1 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-3 py-1.5 rounded-xl disabled:opacity-40"
+                                        >
+                                            <Eye size={13} /> {busy === 'preview' ? '생성 중…' : '미리보기 테스트'}
+                                        </button>
+                                    )}
+                                </div>
+
+                                <div>
+                                    <div className="flex items-center justify-between mb-1.5">
+                                        <label className="text-xs font-bold text-gray-700">편집 가능한 기획 지시문</label>
+                                        <span className="text-[11px] font-mono text-gray-400">{draft.length.toLocaleString()}자</span>
+                                    </div>
+                                    <textarea
+                                        value={draft}
+                                        onChange={e => setDraft(e.target.value)}
+                                        rows={16}
+                                        className="w-full bg-gray-50 border border-gray-200 rounded-2xl p-4 text-xs sm:text-sm font-mono leading-relaxed text-gray-800 outline-none focus:border-violet-500 focus:bg-white focus:ring-2 focus:ring-violet-100"
+                                    />
+                                </div>
+
+                                {current.lockedSchema && (
+                                    <details className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
+                                        <summary className="cursor-pointer font-bold text-slate-600 select-none">🔒 코드 고정 영역 보기 (출력 JSON 스키마 · 데이터 주입부 — 자동 결합됨)</summary>
+                                        <pre className="mt-2 whitespace-pre-wrap text-[11px] font-mono text-slate-600 bg-white border border-slate-200 rounded-lg p-3 overflow-x-auto">{current.lockedSchema}</pre>
+                                    </details>
+                                )}
+
+                                {preview && (
+                                    <div className="rounded-2xl border border-indigo-200 bg-indigo-50/30 p-4 space-y-2">
+                                        <div className="flex items-center justify-between">
+                                            <span className="text-xs font-bold text-indigo-800">👀 미리보기 결과 (슬랙 미발송 · 데이터 {preview.itemCount}건)</span>
+                                            <button onClick={() => setPreview(null)} className="p-1 hover:bg-white rounded-lg"><X size={14} className="text-gray-400" /></button>
+                                        </div>
+                                        <pre className="whitespace-pre-wrap text-xs text-gray-800 bg-white border border-indigo-100 rounded-xl p-3 max-h-80 overflow-y-auto font-sans leading-relaxed">{preview.message}</pre>
+                                    </div>
+                                )}
+
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-gray-100">
+                                    <span className="text-[11px] text-gray-400">
+                                        {current.updated ? `마지막 수정: ${current.updated}` : '아직 Admin에서 수정된 이력이 없습니다.'}
+                                    </span>
+                                    <div className="flex items-center gap-2">
+                                        {current.customized && (
+                                            <button onClick={() => savePrompt(true)} disabled={!!busy} className="text-xs font-bold text-gray-600 bg-white border border-gray-200 hover:bg-gray-50 px-3.5 py-2 rounded-xl disabled:opacity-40">
+                                                {busy === 'reset' ? '복원 중…' : '기본값 복원'}
+                                            </button>
+                                        )}
+                                        <button onClick={() => savePrompt(false)} disabled={!!busy || !dirty} className="text-xs font-bold text-white bg-violet-600 hover:bg-violet-700 px-5 py-2 rounded-xl disabled:opacity-40">
+                                            {busy === 'save' ? '저장 중…' : '프롬프트 저장'}
+                                        </button>
+                                    </div>
+                                </div>
+                            </>
+                        )}
+                    </div>
+                </div>
+            );
+        };
+
+        // ⚙️ [추가] 관리자 센터 탭 4: 수집 로직 설정 (수치 기준 · 별칭 사전 · 시즌 예외 · 금칙어)
+        const AdminCollectorTab = ({ call, showToast }) => {
+            const [meta, setMeta] = useState(null);
+            const [cfg, setCfg] = useState(null);
+            const [loading, setLoading] = useState(true);
+            const [busy, setBusy] = useState(false);
+            const [error, setError] = useState('');
+            const [newAlias, setNewAlias] = useState({ k: '', v: '' });
+            const [newIgnore, setNewIgnore] = useState('');
+            const [newNewsBlock, setNewNewsBlock] = useState('');
+            const [newYtBlock, setNewYtBlock] = useState('');
+
+            const loadCollector = async () => {
+                setLoading(true); setError('');
+                try {
+                    const j = await call({ mode: 'admin_collector_get' });
+                    setMeta(j);
+                    setCfg(j.config);
+                } catch (e) { setError(e.message); }
+                finally { setLoading(false); }
+            };
+
+            useEffect(() => { loadCollector(); }, []);
+
+            const dirty = meta && cfg && JSON.stringify(cfg) !== JSON.stringify(meta.config);
+
+            const save = async (nextCfg) => {
+                setBusy(true); setError('');
+                try {
+                    const j = await call({ mode: 'admin_collector_set', config: nextCfg });
+                    setMeta(m => ({ ...m, config: j.config, customized: j.customized, updated: j.updated }));
+                    setCfg(j.config);
+                    showToast('✅ 수집 로직 설정을 저장했습니다. 다음 수집·재매칭부터 적용됩니다.');
+                } catch (e) { setError(e.message); }
+                finally { setBusy(false); }
+            };
+
+            const addTag = (field, raw, clearFn) => {
+                const w = String(raw || '').trim();
+                if (!w) return;
+                setCfg(c => c[field].includes(w) ? c : { ...c, [field]: [...c[field], w] });
+                clearFn('');
+            };
+            const removeTag = (field, w) => setCfg(c => ({ ...c, [field]: c[field].filter(x => x !== w) }));
+
+            const addAlias = () => {
+                const k = newAlias.k.trim().toLowerCase(), v = newAlias.v.trim();
+                if (!k || !v) return;
+                setCfg(c => ({ ...c, aliasMap: { ...c.aliasMap, [k]: v } }));
+                setNewAlias({ k: '', v: '' });
+            };
+            const removeAlias = (k) => setCfg(c => {
+                const next = { ...c.aliasMap };
+                delete next[k];
+                return { ...c, aliasMap: next };
+            });
+
+            if (loading) return <p className="text-sm text-gray-400 py-14 text-center">수집 로직 설정을 불러오는 중…</p>;
+
+            return (
+                <div className="space-y-5">
+                    {error && <p className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-4 py-3">{error}</p>}
+
+                    {cfg && (
+                        <>
+                            {/* 1. 수치 파라미터 */}
+                            <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5 space-y-4">
+                                <div>
+                                    <h3 className="text-base font-bold text-gray-900 flex items-center gap-2"><Sliders size={17} className="text-blue-600" /> 수집 · 종영 판정 수치 기준</h3>
+                                    <p className="text-xs text-gray-500 mt-0.5">네이버 방영중 수집, 신규/종영 판정, 트렌드 캐시 주기에 적용됩니다.</p>
+                                </div>
+                                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                                    {[
+                                        ['minRating', '최소 시청률 (%)', 0, 10, 0.1],
+                                        ['newDays', '신규 유지 (일)', 1, 30, 1],
+                                        ['staleEndDays', '무확인 종영 (일)', 3, 30, 1],
+                                        ['upcomingMaxTrackDays', '예정작 추적 (일)', 7, 90, 1],
+                                        ['minAiringListForStale', '수집 정상 하한 (건)', 5, 100, 1],
+                                        ['trendUpdateHours', '트렌드 주기 (시간)', 1, 24, 1],
+                                    ].map(([k, lbl, min, max, step]) => (
+                                        <div key={k} className="rounded-xl border border-gray-200 bg-gray-50/70 p-3">
+                                            <label className="block text-[11px] font-bold text-gray-500 mb-1">{lbl}</label>
+                                            <input
+                                                type="number" min={min} max={max} step={step}
+                                                value={cfg[k]}
+                                                onChange={e => setCfg({ ...cfg, [k]: Number(e.target.value) })}
+                                                className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-sm font-extrabold text-gray-900"
+                                            />
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+
+                            {/* 2. 별칭 사전 + 시즌 예외 */}
+                            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                                <div className="lg:col-span-7 bg-white rounded-2xl border border-gray-200 shadow-sm p-5 space-y-3">
+                                    <div>
+                                        <h3 className="text-sm font-bold text-gray-900 flex items-center gap-2"><Link2 size={15} className="text-indigo-600" /> 매칭 별칭 사전 (aliasMap)</h3>
+                                        <p className="text-[11px] text-gray-500 mt-0.5">네이버 제목 표기가 B tv 편성타이틀과 다를 때 자동 치환합니다 (예: 1박2일 → 1박2일시즌4).</p>
+                                    </div>
+                                    <div className="flex flex-wrap sm:flex-nowrap gap-2">
+                                        <input value={newAlias.k} onChange={e => setNewAlias({ ...newAlias, k: e.target.value })} placeholder="네이버 표기 (예: u퀴즈)" className="flex-1 min-w-[120px] bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-xs outline-none focus:border-indigo-400 focus:bg-white" />
+                                        <span className="self-center text-gray-400 font-bold">→</span>
+                                        <input value={newAlias.v} onChange={e => setNewAlias({ ...newAlias, v: e.target.value })} onKeyDown={e => e.key === 'Enter' && addAlias()} placeholder="치환 키워드 (예: 유퀴즈)" className="flex-1 min-w-[120px] bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-xs outline-none focus:border-indigo-400 focus:bg-white" />
+                                        <button type="button" onClick={addAlias} disabled={!newAlias.k.trim() || !newAlias.v.trim()} className="shrink-0 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 px-3.5 py-2 rounded-xl disabled:opacity-40">추가</button>
+                                    </div>
+                                    <div className="divide-y divide-gray-100 border border-gray-100 rounded-xl max-h-60 overflow-y-auto">
+                                        {Object.entries(cfg.aliasMap || {}).map(([k, v]) => (
+                                            <div key={k} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                                                <div className="flex items-center gap-2 min-w-0">
+                                                    <span className="font-mono font-bold text-gray-700 bg-gray-100 px-2 py-0.5 rounded">{k}</span>
+                                                    <span className="text-gray-400">→</span>
+                                                    <span className="font-bold text-indigo-700 truncate">{v}</span>
+                                                </div>
+                                                <button type="button" onClick={() => removeAlias(k)} className="text-rose-500 hover:bg-rose-50 p-1 rounded-lg"><X size={13} /></button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+
+                                <div className="lg:col-span-5 bg-white rounded-2xl border border-gray-200 shadow-sm p-5 space-y-4">
+                                    <div>
+                                        <h3 className="text-sm font-bold text-gray-900">시즌 규칙 예외 프로그램</h3>
+                                        <p className="text-[11px] text-gray-500 mt-0.5">제목의 숫자가 시즌이 아닌 기수·회차인 프로그램은 시즌 교체 규칙에서 제외합니다.</p>
+                                    </div>
+                                    <div className="flex gap-2">
+                                        <input value={newIgnore} onChange={e => setNewIgnore(e.target.value)} onKeyDown={e => e.key === 'Enter' && addTag('seasonMatchIgnore', newIgnore, setNewIgnore)} placeholder="예: 나는 SOLO" className="flex-1 bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-xs outline-none focus:border-blue-400 focus:bg-white" />
+                                        <button type="button" onClick={() => addTag('seasonMatchIgnore', newIgnore, setNewIgnore)} disabled={!newIgnore.trim()} className="text-xs font-bold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 px-3 py-2 rounded-xl disabled:opacity-40">추가</button>
+                                    </div>
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {(cfg.seasonMatchIgnore || []).map(w => (
+                                            <span key={w} className="inline-flex items-center gap-1 text-xs font-bold bg-slate-100 text-slate-700 px-2.5 py-1 rounded-full">
+                                                {w}
+                                                <button type="button" onClick={() => removeTag('seasonMatchIgnore', w)} className="hover:text-rose-600"><X size={11} /></button>
+                                            </span>
+                                        ))}
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* 3. 뉴스 · 유튜브 금칙어 */}
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                                {[
+                                    ['newsBlockWords', '뉴스 헤드라인 제외 금칙어', newNewsBlock, setNewNewsBlock],
+                                    ['youtubeBlockWords', '유튜브 트렌드 제외 금칙어', newYtBlock, setNewYtBlock],
+                                ].map(([field, title, val, setVal]) => (
+                                    <div key={field} className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5 space-y-3">
+                                        <h3 className="text-sm font-bold text-gray-900">{title}</h3>
+                                        <div className="flex gap-2">
+                                            <input value={val} onChange={e => setVal(e.target.value)} onKeyDown={e => e.key === 'Enter' && addTag(field, val, setVal)} placeholder="제외할 키워드 입력" className="flex-1 bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-xs outline-none focus:border-rose-400 focus:bg-white" />
+                                            <button type="button" onClick={() => addTag(field, val, setVal)} disabled={!val.trim()} className="text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 px-3 py-2 rounded-xl disabled:opacity-40">추가</button>
+                                        </div>
+                                        <div className="flex flex-wrap gap-1.5">
+                                            {(cfg[field] || []).map(w => (
+                                                <span key={w} className="inline-flex items-center gap-1 text-xs font-bold bg-rose-50 text-rose-700 border border-rose-100 px-2.5 py-1 rounded-full">
+                                                    {w}
+                                                    <button type="button" onClick={() => removeTag(field, w)} className="hover:text-rose-900"><X size={11} /></button>
+                                                </span>
+                                            ))}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+
+                            {/* 저장 바 */}
+                            <div className="bg-white rounded-2xl border border-gray-200 shadow-sm px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-xs text-gray-400">
+                                    {meta.customized ? '관리자 설정 사용 중' : '기본값 사용 중'}{meta.updated ? ` · 마지막 변경 ${meta.updated}` : ''}
+                                </span>
+                                <div className="flex items-center gap-2">
+                                    {meta.defaults && (meta.customized || JSON.stringify(cfg) !== JSON.stringify(meta.defaults)) && (
+                                        <button onClick={() => save(meta.defaults)} disabled={busy} className="text-xs font-bold text-gray-600 bg-white border border-gray-200 hover:bg-gray-50 px-3.5 py-2 rounded-xl disabled:opacity-40">기본값으로</button>
+                                    )}
+                                    <button onClick={() => save(cfg)} disabled={busy || !dirty} className="text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 px-5 py-2 rounded-xl disabled:opacity-40">
+                                        {busy ? '저장 중…' : '수집 설정 저장'}
+                                    </button>
+                                </div>
+                            </div>
+                        </>
+                    )}
+                </div>
+            );
+        };
+
+        // ⚙️ [추가] 관리자 센터 메인 컨테이너 (관리자 전용 — 6개 전체 탭)
         const AdminCenterView = ({ auth, activeTab, onTabChange, dbData, pendingSignups, onPendingChange, onClose, onAuthExpired, showToast, onReloadDb }) => {
+            const [promptFocusKey, setPromptFocusKey] = useState('');
             const call = async (body) => {
                 const j = await gasPost({ ...body, token: auth.token });
                 if (j.code === 'AUTH') { onAuthExpired(); throw new Error(j.message); }
@@ -2358,9 +2750,16 @@
                 return j;
             };
 
+            const openPromptByKey = (key) => {
+                setPromptFocusKey(key);
+                onTabChange('prompts');
+            };
+
             const TABS = [
                 { id: 'mapping', label: '매핑 타이틀 정비', icon: Tv },
                 { id: 'briefing', label: '브리핑 & 실행 제어', icon: Send },
+                { id: 'prompts', label: '프롬프트 관리', icon: Edit3 },
+                { id: 'collector', label: '수집 로직 설정', icon: Sliders },
                 { id: 'titles', label: '편성타이틀 업데이트', icon: Database },
                 { id: 'users', label: '사용자 · AI 모델', icon: Users, badge: pendingSignups },
             ];
@@ -2374,7 +2773,7 @@
                                 <Shield size={20} className="text-slate-800" /> 관리자 센터
                                 <span className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">관리자 전용</span>
                             </h2>
-                            <p className="text-xs text-gray-500 mt-0.5">Live DB 매핑 정비 · 슬랙 브리핑 제어 · 편성타이틀 관리 · 계정 및 AI 모델을 한 곳에서 운영합니다.</p>
+                            <p className="text-xs text-gray-500 mt-0.5">Live DB 매핑 정비 · 브리핑 제어 · 프롬프트 · 수집 로직 · 편성타이틀 · 계정/AI 모델을 한 곳에서 운영합니다.</p>
                         </div>
                         <button onClick={onClose} className="flex items-center gap-1 text-xs font-bold text-gray-600 bg-white border border-gray-200 hover:bg-gray-50 px-3.5 py-2 rounded-xl shadow-sm">
                             <X size={14} /> 큐레이터로 돌아가기
@@ -2390,7 +2789,7 @@
                                 <button
                                     key={t.id}
                                     onClick={() => onTabChange(t.id)}
-                                    className={`flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold transition-all ${active ? 'bg-slate-900 text-white shadow-sm' : 'text-gray-600 hover:bg-gray-100'}`}
+                                    className={`flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all ${active ? 'bg-slate-900 text-white shadow-sm' : 'text-gray-600 hover:bg-gray-100'}`}
                                 >
                                     <IconComp size={14} />
                                     <span>{t.label}</span>
@@ -2400,15 +2799,14 @@
                                 </button>
                             );
                         })}
-                        <span className="ml-auto hidden lg:inline-flex items-center gap-1 text-[11px] font-bold text-gray-400 px-3 py-1">
-                            <Sliders size={12} /> 프롬프트 · 수집 로직 설정 (Phase 2 예정)
-                        </span>
                     </div>
 
                     {/* 탭 본문 */}
                     <div>
                         {activeTab === 'mapping' && <AdminLiveMappingTab call={call} dbData={dbData} showToast={showToast} />}
-                        {activeTab === 'briefing' && <AdminBriefingOpsTab call={call} showToast={showToast} />}
+                        {activeTab === 'briefing' && <AdminBriefingOpsTab call={call} showToast={showToast} onOpenPrompt={openPromptByKey} />}
+                        {activeTab === 'prompts' && <AdminPromptsTab call={call} showToast={showToast} initialKey={promptFocusKey} />}
+                        {activeTab === 'collector' && <AdminCollectorTab call={call} showToast={showToast} />}
                         {activeTab === 'titles' && (
                             <TitleImportView
                                 auth={auth}
@@ -3643,8 +4041,6 @@
                 setOriginalResults([]); 
                 setSelectedItems(new Set());
 
-                const currentYear = new Date().getFullYear();
-                const augmentedQuery = `${targetQuery} (${currentYear}년 ${context.weather} 날씨)`;
                 const { start: defaultStart, end: defaultEnd } = getDefaultDates();
 
                 try {
@@ -3652,7 +4048,10 @@
 
                     try {
                         const heroParam = heroList.length > 0 ? `&hero=${encodeURIComponent(JSON.stringify(heroList))}` : '';
-                        const response = await fetch(`${GAS_API_URL}?query=${encodeURIComponent(augmentedQuery)}&weather=${encodeURIComponent(context.weather)}&mode=planning${heroParam}`);
+                        const weatherParam = context.weather && !/확인|조회/.test(context.weather) ? `&weather=${encodeURIComponent(context.weather)}` : '';
+                        const tempParam = context.temp && context.temp !== '--' ? `&temp=${encodeURIComponent(context.temp)}` : '';
+                        // 🌤️ [개선] 쿼리에 날씨를 강제 삽입하지 않고 별도 참고 파라미터로 분리 전달 (시즈널·날씨 과다 반영 방지)
+                        const response = await fetch(`${GAS_API_URL}?query=${encodeURIComponent(targetQuery)}${weatherParam}${tempParam}&mode=planning${heroParam}`);
                         if (response.ok) {
                             const json = await response.json();
                             aiResponse = json;
