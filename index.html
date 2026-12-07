@@ -5513,7 +5513,9 @@
                     return;
                 }
                 
-                const raceClean = targetRaceId.trim();
+                const libClean = String(targetLibrary || "").trim();
+                const raceClean = String(targetRaceId || "").trim();
+                const titleClean = String(blockTitle || "").trim();
                 const raceScope = !raceClean
                     ? "미연동 (EUXP 라이브러리만 업데이트)"
                     : /\.race$/i.test(raceClean)
@@ -5525,9 +5527,9 @@
                     "🚀 EUXP 및 RACE Admin v2 연동을 시작합니다.\n\n" +
                     "📌 적용 대상 확인:\n" +
                     `- 프리셋: ${selectedPreset || "(직접 선택 없음)"}\n` +
-                    `- EUXP 라이브러리: ${targetLibrary.trim()}\n` +
+                    `- EUXP 라이브러리: ${libClean}\n` +
                     `- RACE 타겟: ${raceScope}\n` +
-                    `- 블록 타이틀: ${blockTitle.trim() || "(미입력)"}\n\n` +
+                    `- 블록 타이틀: ${titleClean || "(미입력)"}\n\n` +
                     "⚠️ 주의사항:\n" +
                     "1. 현재 브라우저에 EUXP 및 RACE Admin v2 로그인이 되어 있어야 합니다.\n" +
                     "2. 자동화가 진행되는 동안 작업 탭을 클릭하거나 닫지 마세요.\n\n" +
@@ -5541,12 +5543,30 @@
                 
                 const wbout = getExcelBase64(results);
                 const payload = {
-                    targetLibraryId: targetLibrary.trim(), 
-                    targetRaceId: targetRaceId.trim(), // RACE ID 전달
-                    blockTitle: blockTitle.trim(), // 수정된 블록 타이틀 전달
+                    targetLibraryId: libClean, 
+                    targetRaceId: raceClean, // RACE ID 전달
+                    blockTitle: titleClean, // 수정된 블록 타이틀 전달
                     fileData: wbout,
                     fileName: `EUXP_일괄편성_${new Date().toISOString().slice(0,10)}.xlsx`
                 };
+
+                // 확장 프로그램 응답(ACK) 감시 — 미설치/내장브라우저/F5 미새로고침 시 즉시 안내
+                let ackReceived = false;
+                const onAck = (ev) => {
+                    if (ev.source === window && ev.data && ev.data.type === "EUXP_EXTENSION_ACK") {
+                        ackReceived = true;
+                        window.removeEventListener("message", onAck);
+                        if (ev.data.ok) showToast(`🚀 EUXP 창 실행 요청 완료 (확장 v${ev.data.version || '4'})`);
+                    }
+                };
+                window.addEventListener("message", onAck);
+                setTimeout(() => {
+                    window.removeEventListener("message", onAck);
+                    if (!ackReceived) {
+                        showToast("⚠️ 확장 프로그램 응답 없음 — 일반 Chrome에 확장(v4.0.1)이 켜져 있는지 확인 후 F5 새로고침해 주세요.");
+                    }
+                }, 1800);
+
                 window.postMessage({ type: "SEND_TO_EUXP", data: payload }, "*");
                 saveHistory('전송'); // 🗂️ [추가]
                 showToast("🚀 EUXP & RACE 연동 전송 중...");

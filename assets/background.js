@@ -645,11 +645,17 @@ async function runRaceV2Update(data) {
 }
 
 // --- Message Router ---
-chrome.runtime.onMessage.addListener((request, sender) => {
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     // 1. EUXP 탭 열고 주입
     if (request.type === "OPEN_EUXP_AND_UPLOAD") {
         const euxpUrl = "https://euxp.skbroadband.com:8443/menu/libmen/libMen.do";
         chrome.tabs.create({ url: euxpUrl }, (tab) => {
+            if (chrome.runtime.lastError || !tab) {
+                console.error("❌ [EUXP] 탭 생성 실패:", chrome.runtime.lastError?.message);
+                sendResponse({ ok: false, error: chrome.runtime.lastError?.message || "tab_create_failed" });
+                return;
+            }
+            sendResponse({ ok: true, version: "4.0.1", tabId: tab.id });
             setTimeout(() => {
                 chrome.tabs.sendMessage(tab.id, {
                     type: "EXECUTE_EUXP_AUTOMATION",
@@ -657,6 +663,7 @@ chrome.runtime.onMessage.addListener((request, sender) => {
                 });
             }, 4000);
         });
+        return true;
     }
 
     // 2. EUXP 완료 -> RACE Admin v2 순차 프로세스 실행
