@@ -1,6 +1,6 @@
 // background.js (v5.1 - RACE Admin v2 Pure REST API + Live Progress HUD + MV3 Keep-Alive)
 
-const EXT_VERSION = "5.1.1";
+const EXT_VERSION = "5.2";
 const RACE_V2_ORIGIN = "http://1.255.152.46:5630";
 // RACE Admin v2 성수(mgmt_ssu) 프록시는 30초에 504 Gateway Time-out을 반환하고
 // 웹 프론트엔드 자체도 10초 타임아웃 후 비동기 접수 완료로 간주함.
@@ -859,8 +859,86 @@ async function openRaceV2Simulator(tabId, targetTitle) {
     }
 }
 
+// --- Helper: 확장 버전 + RACE/EUXP 로그인 현황 실시간 진단 ---
+async function checkSystemStatus() {
+    // 1) RACE Admin v2 로그인 세션 확인 (session 쿠키)
+    let race = { loggedIn: false, user: "", detail: "로그인 필요" };
+    try {
+        const s = await getRaceSession();
+        race = { loggedIn: true, user: s.email, detail: s.email };
+    } catch {
+        race = { loggedIn: false, user: "", detail: "로그인 필요" };
+    }
+
+    // 2) EUXP 로그인 세션 확인 (쿠키 + libMen.do 경량 GET)
+    let euxp = { loggedIn: false, state: "logged_out", detail: "로그인 필요" };
+    try {
+        const cookies = await chrome.cookies.getAll({ url: "https://euxp.skbroadband.com:8443/" });
+        const hasSessionCookie = cookies.some((c) => /JSESSIONID|SESSION|SSO|TOKEN/i.test(c.name) && c.value);
+        if (!hasSessionCookie && cookies.length === 0) {
+            euxp = { loggedIn: false, state: "logged_out", detail: "미로그인" };
+        } else {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 3500);
+            try {
+                const res = await fetch("https://euxp.skbroadband.com:8443/menu/libmen/libMen.do", {
+                    method: "GET",
+                    credentials: "include",
+                    cache: "no-store",
+                    redirect: "manual",
+                    signal: ctrl.signal
+                });
+                if (
+                    res.type === "opaqueredirect" ||
+                    (res.status >= 300 && res.status < 400) ||
+                    res.status === 401 ||
+                    res.status === 403
+                ) {
+                    euxp = { loggedIn: false, state: "logged_out", detail: "로그인 만료" };
+                } else if (res.ok) {
+                    const html = await res.text();
+                    const looksLogin =
+                        /login\.do|비밀번호|로그인\s*하십시오|ssoLogin/i.test(html) &&
+                        !/menuBasId|librarySearchBtn/i.test(html);
+                    euxp = looksLogin
+                        ? { loggedIn: false, state: "logged_out", detail: "로그인 필요" }
+                        : { loggedIn: true, state: "logged_in", detail: "연결됨" };
+                } else {
+                    euxp = { loggedIn: false, state: "unknown", detail: `HTTP ${res.status}` };
+                }
+            } catch (e) {
+                euxp = {
+                    loggedIn: false,
+                    state: "unreachable",
+                    detail: e.name === "AbortError" ? "응답 지연" : "사내망 확인"
+                };
+            } finally {
+                clearTimeout(timer);
+            }
+        }
+    } catch {
+        euxp = { loggedIn: false, state: "unknown", detail: "확인 불가" };
+    }
+
+    return {
+        ok: true,
+        extVersion: EXT_VERSION,
+        race,
+        euxp,
+        checkedAt: Date.now()
+    };
+}
+
 // --- Message Router ---
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    // -1. AI Curator 웹 연동 현황 조회 (확장 버전 + EUXP/RACE 로그인 상태)
+    if (request.type === "GET_SYSTEM_STATUS") {
+        checkSystemStatus()
+            .then((status) => sendResponse(status))
+            .catch((err) => sendResponse({ ok: false, extVersion: EXT_VERSION, error: err?.message || "check_failed" }));
+        return true;
+    }
+
     // 0. RACE HUD에서 시뮬레이터 열기 요청
     if (request.type === "OPEN_RACE_SIMULATOR" && sender?.tab?.id) {
         openRaceV2Simulator(sender.tab.id, request.targetTitle || "");

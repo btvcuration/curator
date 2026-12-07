@@ -114,6 +114,120 @@
         // --- CONFIGURATION ---
         const GAS_API_URL = "https://jolly-sun-635f.alcheminos.workers.dev/"; 
         const CACHE_EXPIRY_MS = 24 * 60 * 60 * 1000;
+        const EXPECTED_EXT_VERSION = "5.2";
+
+        // 📡 [추가] 연동 현황 상태바 (확장 버전 일치 · EUXP 로그인 · RACE v2 로그인 실시간 표시)
+        const EnvStatusBar = ({ status, checking, onRefresh, onDownloadExt, compact = false }) => {
+            const installedVer = status?.extVersion || '';
+            const isConnected = !!status?.connected;
+            const isLatest = isConnected && installedVer === EXPECTED_EXT_VERSION;
+            const isOutdated = isConnected && installedVer && installedVer !== EXPECTED_EXT_VERSION;
+            const isStale = !!status?.stale;
+
+            const pillBase = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap transition-colors";
+
+            return (
+                <div className={`w-full bg-white border border-gray-200/90 rounded-2xl ${compact ? 'px-3 py-1.5' : 'px-4 py-2'} shadow-xs flex flex-wrap items-center justify-between gap-2`}>
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                        <span className="text-[11px] font-extrabold text-slate-500 mr-0.5 flex items-center gap-1 whitespace-nowrap">
+                            <Server size={12} className="text-indigo-500" /> 연동 현황
+                        </span>
+
+                        {/* 1. 확장 프로그램 상태 & 버전 일치 여부 */}
+                        {checking && !status?.checkedAt ? (
+                            <span className={`${pillBase} bg-slate-50 text-slate-500 border-slate-200`}>⏳ 확장 확인 중...</span>
+                        ) : isLatest ? (
+                            <span className={`${pillBase} bg-emerald-50 text-emerald-700 border-emerald-200`} title="최신 확장 프로그램이 정상 연결되어 있습니다">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                                확장 v{installedVer} 최신
+                            </span>
+                        ) : isOutdated ? (
+                            <button
+                                onClick={onDownloadExt}
+                                title={`설치된 버전(v${installedVer})과 최신 버전(v${EXPECTED_EXT_VERSION})이 다릅니다. 클릭해 최신 버전을 받으세요.`}
+                                className={`${pillBase} bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100 cursor-pointer`}
+                            >
+                                <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                                확장 v{installedVer} → v{EXPECTED_EXT_VERSION} 업데이트
+                            </button>
+                        ) : isStale ? (
+                            <button
+                                onClick={() => window.location.reload()}
+                                className={`${pillBase} bg-orange-50 text-orange-700 border-orange-300 hover:bg-orange-100 cursor-pointer`}
+                            >
+                                <span className="w-1.5 h-1.5 rounded-full bg-orange-500"></span>
+                                확장 재연결 필요 (F5)
+                            </button>
+                        ) : (
+                            <button
+                                onClick={onDownloadExt}
+                                title="일반 Chrome에 확장 프로그램 설치 후 새로고침해 주세요"
+                                className={`${pillBase} bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100 cursor-pointer`}
+                            >
+                                <span className="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
+                                확장 미연결 (v{EXPECTED_EXT_VERSION} 설치)
+                            </button>
+                        )}
+
+                        {/* 2. EUXP 로그인 현황 */}
+                        {isConnected && status?.euxp ? (
+                            status.euxp.loggedIn ? (
+                                <span className={`${pillBase} bg-emerald-50 text-emerald-700 border-emerald-200`}>
+                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                                    EUXP 로그인
+                                </span>
+                            ) : (
+                                <a
+                                    href="https://euxp.skbroadband.com:8443/menu/libmen/libMen.do"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title="클릭하여 EUXP 로그인 화면을 엽니다"
+                                    className={`${pillBase} ${status.euxp.state === 'unreachable' ? 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100' : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'}`}
+                                >
+                                    <span className={`w-1.5 h-1.5 rounded-full ${status.euxp.state === 'unreachable' ? 'bg-slate-400' : 'bg-rose-500'}`}></span>
+                                    EUXP {status.euxp.detail || '로그인 필요'}
+                                </a>
+                            )
+                        ) : (
+                            <span className={`${pillBase} bg-slate-50 text-slate-400 border-slate-200`}>EUXP 미확인</span>
+                        )}
+
+                        {/* 3. RACE Admin v2 로그인 현황 */}
+                        {isConnected && status?.race ? (
+                            status.race.loggedIn ? (
+                                <span className={`${pillBase} bg-emerald-50 text-emerald-700 border-emerald-200`}>
+                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                                    RACE v2 로그인{status.race.user ? ` (${status.race.user})` : ''}
+                                </span>
+                            ) : (
+                                <a
+                                    href="http://1.255.152.46:5630/v2/"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title="클릭하여 RACE Admin v2 로그인 화면을 엽니다"
+                                    className={`${pillBase} bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100`}
+                                >
+                                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
+                                    RACE v2 로그인 필요
+                                </a>
+                            )
+                        ) : (
+                            <span className={`${pillBase} bg-slate-50 text-slate-400 border-slate-200`}>RACE v2 미확인</span>
+                        )}
+                    </div>
+
+                    <button
+                        onClick={onRefresh}
+                        disabled={checking}
+                        title="확장 버전 및 EUXP·RACE 로그인 상태 다시 확인"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors whitespace-nowrap disabled:opacity-50"
+                    >
+                        <RefreshCw size={11} className={checking ? 'animate-spin' : ''} />
+                        <span>상태 새로고침</span>
+                    </button>
+                </div>
+            );
+        };
 
         // 📮 [추가] GAS POST 공통 호출 (본문이 긴 요청·로그인·이력용, text/plain으로 CORS 사전 요청 방지)
         const gasPost = async (body) => {
@@ -910,11 +1024,11 @@
             );
         };
 
-        // 🗂️ [추가] 담당자용 내 프리셋 관리 모달 (관리자 여부와 무관하게 본인 프리셋 전체 조회·수정·공개/비공개 전환·삭제 + 공개 프리셋 조회/복제)
+        // 🗂️ [추가] 담당자·관리자 공용 프리셋 관리 모달 (관리자는 전체 프리셋 수정·삭제·공개전환 가능, 담당자는 본인 프리셋 관리 + 공개 프리셋 복제)
         const MyPresetsModal = ({ auth, presets, selectedPreset, onSelectPreset, onPresetsChanged, onClose, onAuthExpired, showToast, onOpenAdminPresets }) => {
             const isAdmin = auth && auth.role === '관리자';
             const me = String((auth && auth.id) || '').toLowerCase();
-            const [tab, setTab] = useState('mine'); // mine | public
+            const [tab, setTab] = useState(isAdmin ? 'all' : 'mine'); // all(admin) | mine | public
             const [search, setSearch] = useState('');
             const [editing, setEditing] = useState(null); // null | { isNew, originalLabel, label, libId, raceId, visibility }
             const [busy, setBusy] = useState(false);
@@ -936,11 +1050,13 @@
             );
 
             const list = useMemo(() => {
-                const base = tab === 'mine' ? mine : publicOthers;
+                const base = tab === 'all' ? (presets || []) : tab === 'mine' ? mine : publicOthers;
                 const q = search.trim().toLowerCase();
                 if (!q) return base;
-                return base.filter(p => `${p.label} ${p.libId} ${p.raceId} ${p.ownerName || ''}`.toLowerCase().includes(q));
-            }, [tab, mine, publicOthers, search]);
+                return base.filter(p => `${p.label} ${p.libId} ${p.raceId} ${p.ownerName || ''} ${p.ownerId || ''}`.toLowerCase().includes(q));
+            }, [tab, presets, mine, publicOthers, search]);
+
+            const canManageRow = (p) => isAdmin || (me && String(p.ownerId || '').toLowerCase() === me);
 
             const handleToggleVisibility = async (p) => {
                 const nextVis = p.visibility === 'private' ? 'public' : 'private';
@@ -990,7 +1106,7 @@
                     onPresetsChanged(next);
                     if (!editing.isNew && selectedPreset === oldKey && onSelectPreset) onSelectPreset(saved.label);
                     setEditing(null);
-                    setTab('mine');
+                    if (editing.isNew && !isAdmin) setTab('mine');
                     showToast(`✅ '${saved.label}' 프리셋을 저장했습니다.`);
                 } catch (e) {
                     showToast(`⚠️ 저장 실패: ${e.message}`);
@@ -1057,6 +1173,14 @@
                         {/* 탭 & 검색 바 */}
                         <div className="px-6 py-3 bg-gray-50/70 border-b border-gray-100 flex flex-wrap items-center gap-2.5">
                             <div className="flex items-center gap-1 bg-white border border-gray-200 p-1 rounded-xl">
+                                {isAdmin && (
+                                    <button
+                                        onClick={() => setTab('all')}
+                                        className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-all ${tab === 'all' ? 'bg-slate-900 text-white shadow-sm' : 'text-gray-600 hover:bg-gray-100'}`}
+                                    >
+                                        🛡️ 전체 ({(presets || []).length})
+                                    </button>
+                                )}
                                 <button
                                     onClick={() => setTab('mine')}
                                     className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-all ${tab === 'mine' ? 'bg-indigo-600 text-white shadow-sm' : 'text-gray-600 hover:bg-gray-100'}`}
@@ -1174,12 +1298,15 @@
                                                     <th className="px-4 py-2.5 whitespace-nowrap">프리셋명</th>
                                                     <th className="px-4 py-2.5 whitespace-nowrap">EUXP 라이브러리 ID</th>
                                                     <th className="px-4 py-2.5 whitespace-nowrap">RACE ID</th>
-                                                    <th className="px-4 py-2.5 whitespace-nowrap">{tab === 'mine' ? '공개 범위' : '작성자'}</th>
+                                                    <th className="px-4 py-2.5 whitespace-nowrap">공개 범위</th>
+                                                    {tab !== 'mine' && <th className="px-4 py-2.5 whitespace-nowrap">소유자</th>}
                                                     <th className="px-4 py-2.5 text-right whitespace-nowrap">작업</th>
                                                 </tr>
                                             </thead>
                                             <tbody className="divide-y divide-gray-100 text-xs">
-                                                {list.map(p => (
+                                                {list.map(p => {
+                                                    const editable = canManageRow(p);
+                                                    return (
                                                     <tr key={p.label} className={`hover:bg-gray-50/70 ${selectedPreset === p.label ? 'bg-indigo-50/40' : ''}`}>
                                                         <td className="px-4 py-3 font-bold text-gray-900">
                                                             <div className="flex items-center gap-1.5">
@@ -1192,7 +1319,7 @@
                                                         <td className="px-4 py-3 font-mono text-[11px] text-gray-800 whitespace-nowrap">{p.libId || '-'}</td>
                                                         <td className="px-4 py-3">{renderRaceCell(p.raceId)}</td>
                                                         <td className="px-4 py-3 whitespace-nowrap">
-                                                            {tab === 'mine' ? (
+                                                            {editable ? (
                                                                 <button
                                                                     onClick={() => handleToggleVisibility(p)}
                                                                     disabled={busy}
@@ -1206,9 +1333,16 @@
                                                                     {p.visibility === 'private' ? <><Lock size={10} /> 비공개</> : <><Globe size={10} /> 공개</>}
                                                                 </button>
                                                             ) : (
-                                                                <span className="text-gray-600 text-[11px]">{p.ownerName || '공용'}</span>
+                                                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
+                                                                    <Globe size={10} /> 공개
+                                                                </span>
                                                             )}
                                                         </td>
+                                                        {tab !== 'mine' && (
+                                                            <td className="px-4 py-3 whitespace-nowrap text-gray-600 text-[11px]">
+                                                                {p.ownerName || p.ownerId || <span className="text-slate-400">공용</span>}
+                                                            </td>
+                                                        )}
                                                         <td className="px-4 py-3 text-right whitespace-nowrap">
                                                             <div className="inline-flex items-center gap-1.5">
                                                                 {onSelectPreset && (
@@ -1219,10 +1353,10 @@
                                                                         선택
                                                                     </button>
                                                                 )}
-                                                                {tab === 'mine' ? (
+                                                                {editable ? (
                                                                     <>
                                                                         <button
-                                                                            onClick={() => setEditing({ isNew: false, originalLabel: p.label, label: p.label, libId: p.libId || '', raceId: p.raceId || '', visibility: p.visibility || 'private' })}
+                                                                            onClick={() => setEditing({ isNew: false, originalLabel: p.label, label: p.label, libId: p.libId || '', raceId: p.raceId || '', visibility: p.visibility || 'public' })}
                                                                             className="px-2.5 py-1.5 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 font-bold text-[11px] whitespace-nowrap"
                                                                         >
                                                                             수정
@@ -1256,7 +1390,8 @@
                                                             </div>
                                                         </td>
                                                     </tr>
-                                                ))}
+                                                    );
+                                                })}
                                             </tbody>
                                         </table>
                                     </div>
@@ -3511,7 +3646,7 @@
         };
 
         // ⚙️ [추가] 관리자 센터 메인 컨테이너 (관리자 전용 — 7개 전체 탭)
-        const AdminCenterView = ({ auth, activeTab, onTabChange, dbData, pendingSignups, onPendingChange, onPresetsChanged, onClose, onAuthExpired, showToast, onReloadDb }) => {
+        const AdminCenterView = ({ auth, activeTab, onTabChange, dbData, pendingSignups, onPendingChange, onPresetsChanged, extStatus, extChecking, onRefreshExtStatus, onDownloadExt, onClose, onAuthExpired, showToast, onReloadDb }) => {
             const [promptFocusKey, setPromptFocusKey] = useState('');
             const call = async (body) => {
                 const j = await gasPost({ ...body, token: auth.token });
@@ -3550,6 +3685,14 @@
                             <X size={14} /> 큐레이터로 돌아가기
                         </button>
                     </div>
+
+                    {/* 연동 현황 바 (확장 버전 · EUXP · RACE 로그인 실시간 확인) */}
+                    <EnvStatusBar
+                        status={extStatus}
+                        checking={extChecking}
+                        onRefresh={onRefreshExtStatus}
+                        onDownloadExt={onDownloadExt}
+                    />
 
                     {/* 서브탭 바 */}
                     <div className="flex flex-wrap items-center gap-2 bg-white border border-gray-200 rounded-2xl p-1.5 shadow-sm">
@@ -4391,7 +4534,74 @@
                 return () => { cancelled = true; };
             }, [auth && auth.token]);
 
-            // 📡 [추가] 확장 프로그램(v5.0)의 RACE API 백그라운드 진행 상황 / 완료 알림 수신
+            // 📡 [추가] 확장 프로그램 버전 일치 · EUXP 로그인 · RACE v2 로그인 실시간 현황
+            const [extStatus, setExtStatus] = useState({ connected: false, extVersion: '', race: null, euxp: null, stale: false, checkedAt: 0 });
+            const [extChecking, setExtChecking] = useState(false);
+
+            const checkExtStatus = React.useCallback(() => {
+                setExtChecking(true);
+                let settled = false;
+                const onRes = (ev) => {
+                    if (ev.source !== window || !ev.data || ev.data.type !== "EXT_STATUS_RESULT") return;
+                    settled = true;
+                    window.removeEventListener("message", onRes);
+                    if (ev.data.ok) {
+                        setExtStatus({
+                            connected: true,
+                            extVersion: ev.data.extVersion || document.documentElement.dataset.euxpExtVersion || '',
+                            race: ev.data.race || null,
+                            euxp: ev.data.euxp || null,
+                            stale: false,
+                            checkedAt: Date.now()
+                        });
+                    } else {
+                        setExtStatus({
+                            connected: false,
+                            extVersion: document.documentElement.dataset.euxpExtVersion || '',
+                            race: null,
+                            euxp: null,
+                            stale: !!ev.data.stale,
+                            checkedAt: Date.now()
+                        });
+                    }
+                    setExtChecking(false);
+                };
+                window.addEventListener("message", onRes);
+                window.postMessage({ type: "CHECK_EXT_STATUS" }, "*");
+                setTimeout(() => {
+                    if (settled) return;
+                    window.removeEventListener("message", onRes);
+                    const domVer = document.documentElement.dataset.euxpExtVersion || '';
+                    setExtStatus({
+                        connected: !!domVer,
+                        extVersion: domVer,
+                        race: null,
+                        euxp: null,
+                        stale: false,
+                        checkedAt: Date.now()
+                    });
+                    setExtChecking(false);
+                }, 4200);
+            }, []);
+
+            useEffect(() => {
+                checkExtStatus();
+                const onFocus = () => {
+                    if (document.visibilityState !== 'hidden') checkExtStatus();
+                };
+                window.addEventListener('focus', onFocus);
+                document.addEventListener('visibilitychange', onFocus);
+                return () => {
+                    window.removeEventListener('focus', onFocus);
+                    document.removeEventListener('visibilitychange', onFocus);
+                };
+            }, [checkExtStatus]);
+
+            useEffect(() => {
+                if (viewState === 'result' || viewState === 'admin') checkExtStatus();
+            }, [viewState, checkExtStatus]);
+
+            // 📡 [추가] 확장 프로그램(v5.0+)의 RACE API 백그라운드 진행 상황 / 완료 알림 수신
             useEffect(() => {
                 const onExtMessage = (ev) => {
                     if (ev.source !== window || !ev.data) return;
@@ -6151,6 +6361,10 @@
                                 pendingSignups={pendingSignups}
                                 onPendingChange={setPendingSignups}
                                 onPresetsChanged={setPresetMappings}
+                                extStatus={extStatus}
+                                extChecking={extChecking}
+                                onRefreshExtStatus={checkExtStatus}
+                                onDownloadExt={downloadExtension}
                                 onClose={() => setViewState(prevViewState || 'idle')}
                                 onAuthExpired={expireAuth}
                                 showToast={showToast}
@@ -6171,75 +6385,91 @@
 
                         {/* Result View */}
                         {viewState === "result" && (
-                            <div className="space-y-5 animate-slide-up w-full max-w-[1600px] mx-auto px-2 mt-8" ref={resultRef}>
+                            <div className="space-y-3.5 animate-slide-up w-full max-w-[1600px] mx-auto px-2 mt-5" ref={resultRef}>
                                 
-                                {/* 필터 활성화 상태 표시 */}
-                                {(hasActiveFilters) && (
-                                    <div className="w-full flex justify-end">
-                                        <div className="text-xs text-blue-600 font-bold flex gap-2 items-center bg-blue-50 px-3 py-1.5 rounded-full border border-blue-100 cursor-pointer hover:bg-blue-100 transition-colors" onClick={() => setShowFilters(true)}>
-                                            <Filter size={12}/>
-                                            <span>필터 적용 중 (클릭하여 수정)</span>
-                                        </div>
+                                {/* 연동 현황 바 + 필터 활성화 칩 (컴팩트 1줄) */}
+                                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                                    <div className="flex-1 min-w-0">
+                                        <EnvStatusBar
+                                            status={extStatus}
+                                            checking={extChecking}
+                                            onRefresh={checkExtStatus}
+                                            onDownloadExt={downloadExtension}
+                                            compact={true}
+                                        />
                                     </div>
-                                )}
+                                    {hasActiveFilters && (
+                                        <div className="shrink-0 text-xs text-blue-600 font-bold inline-flex gap-1.5 items-center bg-blue-50 px-3 py-1.5 rounded-full border border-blue-100 cursor-pointer hover:bg-blue-100 transition-colors whitespace-nowrap" onClick={() => setShowFilters(true)}>
+                                            <Filter size={12}/>
+                                            <span>필터 적용 중</span>
+                                        </div>
+                                    )}
+                                </div>
 
-                                {/* 통합된 타이틀 및 프리셋 설정 패널 */}
-                                <div className="flex flex-col lg:flex-row gap-4 w-full">
-                                    {/* 왼쪽: 타이틀 영역 (크기 및 높이 축소) */}
-                                    <div className="flex-1 bg-gradient-to-r from-violet-600 to-indigo-600 rounded-2xl p-5 text-white shadow-sm relative overflow-hidden group flex flex-col justify-center">
-                                        <div className="absolute top-0 right-0 p-5 opacity-10 transform translate-x-4 -translate-y-4 pointer-events-none">
-                                            <Sparkles size={80} fill="currentColor" />
+                                {/* 컴팩트 통합 타이틀 & 프리셋 패널 */}
+                                <div className="flex flex-col lg:flex-row gap-3 w-full items-stretch">
+                                    {/* 왼쪽: 블록 타이틀 영역 (컴팩트 구조화) */}
+                                    <div className="flex-1 min-w-0 bg-gradient-to-r from-violet-600 to-indigo-600 rounded-2xl px-4 py-3 text-white shadow-sm relative overflow-hidden flex flex-col justify-center">
+                                        <div className="absolute top-0 right-0 p-3 opacity-10 transform translate-x-3 -translate-y-3 pointer-events-none">
+                                            <Sparkles size={64} fill="currentColor" />
                                         </div>
                                         <div className="relative z-10 w-full">
-                                            <div className="flex items-center gap-2 mb-2 text-violet-200 text-[11px] font-bold uppercase tracking-wider">
-                                                <Sparkles size={12} /> 노출될 블록 타이틀 (직접 수정 가능)
+                                            <div className="flex items-center gap-1.5 mb-0.5 text-violet-200 text-[10px] font-bold tracking-wider">
+                                                <Sparkles size={11} /> 노출될 블록 타이틀 (직접 수정 가능)
                                             </div>
                                             <input 
                                                 type="text" 
                                                 value={blockTitle || ""}
                                                 onChange={(e) => setBlockTitle(e.target.value)}
-                                                className="w-full bg-transparent border-b border-white/30 text-2xl font-extrabold leading-tight tracking-tight pb-1 mb-1 focus:outline-none focus:border-white transition-colors"
+                                                className="w-full bg-transparent border-b border-white/30 text-lg sm:text-xl font-extrabold leading-snug tracking-tight pb-0.5 focus:outline-none focus:border-white transition-colors"
                                             />
-                                            <p className="text-[11px] text-violet-200 opacity-90 flex items-center gap-1 mt-1.5">
-                                                <Edit3 size={12} />
-                                                {strategy}
-                                            </p>
+                                            {strategy && (
+                                                <p className="text-[11px] text-violet-100/90 leading-snug mt-1 line-clamp-2" title={strategy}>
+                                                    {strategy}
+                                                </p>
+                                            )}
                                         </div>
                                     </div>
 
-                                    {/* 오른쪽: 자동화 타겟 프리셋 영역 */}
-                                    <div className="lg:w-[440px] shrink-0 min-w-0 bg-white p-5 rounded-2xl border border-gray-200 shadow-sm flex flex-col justify-center gap-2.5">
+                                    {/* 오른쪽: 자동화 타겟 프리셋 영역 (컴팩트 2단) */}
+                                    <div className="lg:w-[460px] shrink-0 min-w-0 bg-white px-4 py-3 rounded-2xl border border-gray-200 shadow-sm flex flex-col justify-center gap-2">
                                         <div className="flex items-center justify-between gap-2">
-                                            <h4 className="font-bold text-gray-800 flex items-center gap-2 text-sm">
-                                                <Server size={16} className="text-blue-600"/> 연동 자동화 타겟 프리셋
+                                            <h4 className="font-bold text-gray-800 flex items-center gap-1.5 text-xs">
+                                                <Server size={14} className="text-blue-600"/> 연동 자동화 타겟 프리셋
                                             </h4>
-                                            <button
-                                                onClick={() => setShowMyPresetsModal(true)}
-                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 transition-colors whitespace-nowrap"
-                                            >
-                                                <Sliders size={11} /> 내 프리셋 관리
-                                            </button>
+                                            <div className="flex items-center gap-1.5">
+                                                <button
+                                                    onClick={() => openPresetModal(false)}
+                                                    className="px-2 py-1 text-[11px] font-bold bg-indigo-50 text-indigo-600 rounded-lg hover:bg-indigo-100 whitespace-nowrap"
+                                                >
+                                                    + 신규
+                                                </button>
+                                                <button
+                                                    onClick={() => setShowMyPresetsModal(true)}
+                                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 transition-colors whitespace-nowrap"
+                                                >
+                                                    <Sliders size={11} /> {auth?.role === '관리자' ? '전체 관리' : '내 관리'}
+                                                </button>
+                                            </div>
                                         </div>
-                                        <div className="flex items-center gap-2 min-w-0">
+
+                                        <div className="flex items-center gap-1.5 min-w-0">
                                             <select 
                                                 value={selectedPreset || ""} 
                                                 onChange={(e) => setSelectedPreset(e.target.value)}
                                                 title={selectedPreset || ""}
-                                                className="flex-1 min-w-0 w-full truncate bg-gray-50 border border-gray-200 text-sm rounded-xl px-3 py-2.5 focus:outline-none focus:border-blue-500 font-medium text-gray-700"
+                                                className="flex-1 min-w-0 w-full truncate bg-gray-50 border border-gray-200 text-xs rounded-xl px-2.5 py-2 focus:outline-none focus:border-blue-500 font-semibold text-gray-800"
                                             >
                                                 <option value="">프리셋 직접 선택...</option>
                                                 {renderPresetOptions('')}
                                             </select>
-                                            <button onClick={() => openPresetModal(false)} className="shrink-0 px-3 py-2.5 text-xs font-bold bg-indigo-50 text-indigo-600 rounded-xl hover:bg-indigo-100 whitespace-nowrap">
-                                                + 신규
-                                            </button>
                                             {selectedPreset && canEditSelectedPreset && (
                                                 <>
-                                                    <button onClick={() => openPresetModal(true)} title="프리셋 수정" className="shrink-0 px-2.5 py-2.5 text-xs font-bold bg-gray-100 text-gray-600 rounded-xl hover:bg-gray-200">
-                                                        <Edit3 size={14} />
+                                                    <button onClick={() => openPresetModal(true)} title="프리셋 수정" className="shrink-0 p-2 text-xs font-bold bg-gray-100 text-gray-600 rounded-xl hover:bg-gray-200">
+                                                        <Edit3 size={13} />
                                                     </button>
-                                                    <button onClick={handleDeletePreset} title="프리셋 삭제" className="shrink-0 px-2.5 py-2.5 text-xs font-bold bg-rose-50 text-rose-500 rounded-xl hover:bg-rose-100">
-                                                        <Trash2 size={14} />
+                                                    <button onClick={handleDeletePreset} title="프리셋 삭제" className="shrink-0 p-2 text-xs font-bold bg-rose-50 text-rose-500 rounded-xl hover:bg-rose-100">
+                                                        <Trash2 size={13} />
                                                     </button>
                                                 </>
                                             )}
@@ -6256,56 +6486,50 @@
                                                         setShowPresetModal(true);
                                                     }}
                                                     title="내 프리셋으로 복제하여 편집"
-                                                    className="shrink-0 px-2.5 py-2.5 text-xs font-bold bg-indigo-50 text-indigo-600 rounded-xl hover:bg-indigo-100"
+                                                    className="shrink-0 p-2 text-xs font-bold bg-indigo-50 text-indigo-600 rounded-xl hover:bg-indigo-100"
                                                 >
-                                                    <Copy size={14} />
+                                                    <Copy size={13} />
                                                 </button>
                                             )}
                                         </div>
 
-                                        {/* 선택된 프리셋의 실제 업데이트 대상 (라이브러리 ID & RACE ID) 표시 */}
+                                        {/* 업데이트 대상 한 줄 요약 (EUXP · RACE · 공개범위) */}
                                         {(selectedPresetObj || targetLibrary || targetRaceId) ? (
-                                            <div className="bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2 space-y-1 text-[11px]">
-                                                <div className="flex items-center justify-between gap-2 min-w-0">
-                                                    <span className="font-bold text-slate-400 shrink-0">EUXP</span>
-                                                    <span className="font-mono font-bold text-slate-800 truncate" title={targetLibrary || ''}>
-                                                        {targetLibrary || <span className="text-rose-500 font-sans">미지정</span>}
-                                                    </span>
-                                                </div>
-                                                <div className="flex items-center justify-between gap-2 min-w-0">
+                                            <div className="bg-slate-50 border border-slate-200/80 rounded-xl px-2.5 py-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px]">
+                                                <span className="inline-flex items-center gap-1 min-w-0">
+                                                    <span className="font-bold text-slate-400">EUXP</span>
+                                                    <span className="font-mono font-bold text-slate-800 truncate" title={targetLibrary || ''}>{targetLibrary || '미지정'}</span>
+                                                </span>
+                                                <span className="text-slate-300">|</span>
+                                                <span className="inline-flex items-center gap-1 min-w-0 max-w-full">
                                                     <span className="font-bold text-slate-400 shrink-0">RACE</span>
                                                     {targetRaceId ? (
-                                                        <span className="flex items-center gap-1.5 min-w-0">
-                                                            <span className="font-mono font-bold text-indigo-700 truncate" title={targetRaceId}>{targetRaceId}</span>
+                                                        <>
+                                                            <span className="font-mono font-bold text-indigo-700 truncate max-w-[190px]" title={targetRaceId}>{targetRaceId}</span>
                                                             {/\.race$/i.test(targetRaceId.trim()) ? (
                                                                 <span className="shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 whitespace-nowrap">블록+레퍼런스</span>
                                                             ) : /\.block$/i.test(targetRaceId.trim()) ? (
                                                                 <span className="shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 whitespace-nowrap">블록만</span>
                                                             ) : (
-                                                                <span className="shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 whitespace-nowrap">자동판별</span>
+                                                                <span className="shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 whitespace-nowrap">자동</span>
                                                             )}
-                                                        </span>
+                                                        </>
                                                     ) : (
-                                                        <span className="text-gray-400">미연동 (EUXP만 업데이트)</span>
+                                                        <span className="text-gray-400">미연동</span>
                                                     )}
-                                                </div>
+                                                </span>
                                                 {selectedPresetObj && (
-                                                    <div className="flex items-center justify-between gap-2 pt-1 mt-1 border-t border-slate-200/70 text-[10px] text-gray-400">
-                                                        <span className="inline-flex items-center gap-1.5 min-w-0">
-                                                            {selectedPresetObj.visibility === 'private'
-                                                                ? <span className="inline-flex items-center gap-0.5 text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded-full font-bold whitespace-nowrap"><Lock size={9} /> 비공개</span>
-                                                                : <span className="inline-flex items-center gap-0.5 text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded-full font-bold whitespace-nowrap"><Globe size={9} /> 공개</span>
-                                                            }
-                                                            <span className="truncate">{selectedPresetObj.ownerName ? `작성: ${selectedPresetObj.ownerName}` : '공용 프리셋'}</span>
-                                                        </span>
-                                                        {!canEditSelectedPreset && (
-                                                            <span className="text-[10px] text-gray-400 whitespace-nowrap">읽기 전용 · 복제 가능</span>
-                                                        )}
-                                                    </div>
+                                                    <span className="ml-auto inline-flex items-center gap-1 text-[10px] text-gray-400 whitespace-nowrap">
+                                                        {selectedPresetObj.visibility === 'private'
+                                                            ? <span className="inline-flex items-center gap-0.5 text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded-full font-bold"><Lock size={9} /> 비공개</span>
+                                                            : <span className="inline-flex items-center gap-0.5 text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded-full font-bold"><Globe size={9} /> 공개</span>
+                                                        }
+                                                        <span>{selectedPresetObj.ownerName || '공용'}</span>
+                                                    </span>
                                                 )}
                                             </div>
                                         ) : (
-                                            <p className="text-[11px] text-gray-400 px-1">프리셋을 선택하면 업데이트될 EUXP 라이브러리와 RACE ID가 표시됩니다.</p>
+                                            <p className="text-[11px] text-gray-400 px-0.5">프리셋 선택 시 EUXP 라이브러리 · RACE 타겟이 표시됩니다.</p>
                                         )}
                                     </div>
                                 </div>
