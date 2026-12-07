@@ -1,14 +1,21 @@
-// background.js (v5.0 - RACE Admin v2 100% Pure REST API)
+// background.js (v5.1 - RACE Admin v2 Pure REST API + Live Progress HUD + MV3 Keep-Alive)
 
-const EXT_VERSION = "5.0.1";
+const EXT_VERSION = "5.1";
 const RACE_V2_ORIGIN = "http://1.255.152.46:5630";
-const BUILD_TIMEOUT_MS = 90000; // RACE 성수/수유 동기 빌드 응답 대기(90초 — 웹 UI 기본 10초 타임아웃 해소)
+// RACE Admin v2 성수(mgmt_ssu) 프록시는 30초에 504 Gateway Time-out을 반환하고
+// 웹 프론트엔드 자체도 10초 타임아웃 후 비동기 접수 완료로 간주함.
+// 15초 대기로 수유(4~6초 COMPLETED)는 즉시 확인하고, 성수 지연(15초/504)은 요청 접수 처리 후 다음 단계로 원활히 진행.
+const BUILD_TIMEOUT_MS = 15000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function buildRaceV2Url(type, title) {
+    return `${RACE_V2_ORIGIN}/v2/?root=${encodeURIComponent(type)}&title=${encodeURIComponent(title)}`;
+}
 
 // --- Helper: RACE Admin v2 session 쿠키에서 Race-Bearer 토큰 & 로그인 ID(email) 추출 ---
 async function getRaceSession() {
     if (!chrome.cookies || !chrome.cookies.get) {
-        throw new Error("확장 프로그램에 cookies 권한이 없습니다. 최신 버전(v5.0)으로 다시 로드해 주세요.");
+        throw new Error("확장 프로그램에 cookies 권한이 없습니다. 최신 버전(v5.1)으로 다시 로드해 주세요.");
     }
     const cookie = await chrome.cookies.get({
         url: `${RACE_V2_ORIGIN}/`,
@@ -149,7 +156,7 @@ async function fetchRaceEntity(type, name, session = null) {
 
 // --- Helper: 입력된 RACE ID에서 편집·빌드 실행 계획 수립 ---
 // 정책:
-//  - .block 입력: 해당 블록만 레이블 편집 + 성수/수유 빌드 (상위 레퍼런스 자동 빌드 안 함)
+//  - .block 입력: 해당 블록만 레이블 편집 + 수유/성수 빌드 (상위 레퍼런스 자동 빌드 안 함)
 //  - .race 입력: 연결된 블록(들) 레이블 편집(1번 블록) + 모든 블록 빌드 → 마지막에 레퍼런스 빌드
 //  - 확장자 없는 입력: .block 먼저 조회 후 없으면 .race로 자동 판별
 async function resolveRacePlan(rawTargetId, session) {
@@ -239,7 +246,6 @@ async function resolveRacePlan(rawTargetId, session) {
 }
 
 // --- API 1: 블록 레이블 수정 (PUT /mgmt/blocks/{blockTitle}/) ---
-// RACE Admin v2 프론트엔드 getPayload() 스펙과 100% 동일하게 기존 24개 필드를 보존하고 blockLabel만 교체
 function buildBlockUpdatePayload(entity, newLabel, userName) {
     const sortType = entity.sortType ?? "DEFAULT";
     const rcmdType = entity.rcmdType ?? "EUXP";
@@ -304,7 +310,6 @@ async function updateRaceBlockLabelApi(blockTitle, entity, newLabel, session) {
             throw new Error(`블록 레이블 수정 API 오류 (code: ${data?.status?.code}, ${data?.status?.message || ""})`);
         }
 
-        // 수정 직후 GET으로 실제 서버 반영 검증
         const verified = await fetchRaceEntity("Block", blockTitle, session);
         if (!verified.found || String(verified.entity?.blockLabel || "").trim() !== newLabel) {
             throw new Error(`블록 레이블('${newLabel}')이 서버에 정상 반영되지 않았습니다.`);
@@ -320,7 +325,7 @@ async function updateRaceBlockLabelApi(blockTitle, entity, newLabel, session) {
     }
 }
 
-// --- API 2: 성수 / 수유 빌드 직접 호출 (POST /mgmt_{ssu|suy}/build/{blocks|references}/{title}/) ---
+// --- API 2: 수유 / 성수 빌드 직접 호출 (POST /mgmt_{suy|ssu}/build/{blocks|references}/{title}/) ---
 function formatBatchStartTime(startVal) {
     const s = String(startVal || "");
     if (!/^\d{14}$/.test(s)) return "";
@@ -349,11 +354,20 @@ async function triggerRaceBuildApi(item, siteKey, siteLabel) {
             throw new Error(`[${item.title} / ${siteLabel}] 인증 오류 (HTTP ${response.status})`);
         }
 
+        // 504 Gateway Time-out: RACE 프록시(30초)가 끊겼으나 백엔드 빌드는 비동기로 진행 중
+        if (response.status === 504) {
+            return {
+                ok: true,
+                asyncAccepted: true,
+                label: `${siteLabel}(✓ 요청 접수·서버 처리중)`
+            };
+        }
+
         let data = null;
         try {
             data = await response.json();
         } catch {
-            // JSON이 아닌 응답이어도 HTTP 상태 확인
+            // HTML 에러 페이지 등 비-JSON 응답
         }
 
         if (!response.ok) {
@@ -374,16 +388,17 @@ async function triggerRaceBuildApi(item, siteKey, siteLabel) {
         }
         return {
             ok: true,
+            asyncAccepted: false,
             warning: null,
             label: `${siteLabel}(✓${batchTime ? ` ${batchTime}` : ""})`
         };
     } catch (error) {
         if (error.name === "AbortError") {
-            // 요청은 이미 전송되었으므로 중복 방지를 위해 재요청하지 않고 경고로 기록
+            // 15초 내 동기 응답 미도착 → RACE Admin v2 웹 UI(10초 타임아웃)와 동일하게 비동기 요청 접수로 처리
             return {
                 ok: true,
-                warning: `응답 지연(${Math.round(BUILD_TIMEOUT_MS / 1000)}초 초과)`,
-                label: `${siteLabel}(⚠️ 응답 지연)`
+                asyncAccepted: true,
+                label: `${siteLabel}(✓ 요청 접수·서버 처리중)`
             };
         }
         throw error;
@@ -392,26 +407,26 @@ async function triggerRaceBuildApi(item, siteKey, siteLabel) {
     }
 }
 
-// 대상 1건에 대해 성수(mgmt_ssu) → 1.5초 대기 → 수유(mgmt_suy) 순차 호출
-// 이유: 성수/수유가 Spring Batch JobRepository를 공유하고 start=YYYYMMDDHHMMSS(초 단위)를 키로 사용하므로
-//       동시(같은 초) 호출 시 "A job instance already exists" 충돌이 발생함
-async function runRaceBuildTargetApi(item) {
+// 대상 1건에 대해 수유(mgmt_suy, 빠름) → 2초 대기 → 성수(mgmt_ssu, 비동기/지연) 순차 호출
+// 이유: 1) 성수/수유가 Spring Batch start=YYYYMMDDHHMMSS 초 단위 키를 공유하므로 반드시 2초 이상 간격 필요
+//       2) 수유를 먼저 완료 확인한 뒤 성수 요청을 보내면 진행 상황이 즉각 보이고 전체 소요시간도 안정적
+async function runRaceBuildTargetApi(item, onStepUpdate) {
     const results = [];
     const sites = [
-        ["ssu", "성수"],
-        ["suy", "수유"]
+        ["suy", "수유"],
+        ["ssu", "성수"]
     ];
     for (let i = 0; i < sites.length; i++) {
         const [siteKey, siteLabel] = sites[i];
-        if (i > 0) await sleep(1500); // 반드시 다른 초(YYYYMMDDHHMMSS)에 시작되도록 보장
+        if (i > 0) await sleep(2000);
+        if (onStepUpdate) onStepUpdate(siteLabel, "running");
         console.log(`▶ [RACE API] ${item.type} (${item.title}) - ${siteLabel} 빌드 호출`);
         let res;
         try {
             res = await triggerRaceBuildApi(item, siteKey, siteLabel);
         } catch (err) {
-            // 혹시 타 작업자와 같은 초에 겹쳐 미실행 거절된 경우에만 2초 후 1회 재시도
             if (err?.isDuplicateSecond) {
-                console.warn(`⚠️ [RACE API] ${item.title} / ${siteLabel} 초 단위 키 충돌 감지 → 2초 후 1회 재시도`);
+                console.warn(`⚠️ [RACE API] ${item.title} / ${siteLabel} 초 단위 키 충돌 → 2초 후 1회 재시도`);
                 await sleep(2000);
                 res = await triggerRaceBuildApi(item, siteKey, siteLabel);
             } else {
@@ -419,9 +434,75 @@ async function runRaceBuildTargetApi(item) {
             }
         }
         console.log(`✅ [RACE API] ${item.type} (${item.title}) - ${res.label}`);
+        if (onStepUpdate) onStepUpdate(siteLabel, "done", res.label);
         results.push(res);
     }
     return results;
+}
+
+// --- Helper: RACE Admin v2 탭 실시간 진행 HUD 주입 (시각적 진행 표시 + MV3 Keep-Alive 겸용) ---
+function renderHudInPage(hudState) {
+    const ID = "ai-curator-race-hud";
+    let root = document.getElementById(ID);
+    if (!root) {
+        root = document.createElement("div");
+        root.id = ID;
+        root.style.cssText =
+            "position:fixed;top:16px;right:16px;z-index:2147483647;width:360px;max-width:calc(100vw - 32px);" +
+            "font-family:'Pretendard','Malgun Gothic',sans-serif;font-size:12px;line-height:1.5;" +
+            "background:#ffffff;color:#1e293b;border-radius:16px;box-shadow:0 16px 40px rgba(15,23,42,0.22);" +
+            "border:1px solid #cbd5e1;overflow:hidden;";
+        document.body.appendChild(root);
+    }
+
+    const palette =
+        hudState.status === "done"
+            ? { bg: "#059669", badge: "완료" }
+            : hudState.status === "error"
+            ? { bg: "#dc2626", badge: "중단" }
+            : { bg: "#4f46e5", badge: `진행 중 · ${hudState.elapsedSec || 0}초` };
+
+    const esc = (s) =>
+        String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+    const rowsHtml = (hudState.logs || [])
+        .map((line) => `<div style="padding:3px 0;border-bottom:1px dashed #f1f5f9;word-break:break-all;">${esc(line)}</div>`)
+        .join("");
+
+    const footerHtml =
+        hudState.status === "done" || hudState.status === "error"
+            ? `<div style="display:flex;gap:8px;margin-top:10px;padding-top:8px;border-top:1px solid #e2e8f0;">
+                   <a href="/v2/simulator" target="_blank" style="flex:1;text-align:center;padding:7px 10px;border-radius:10px;background:#eef2ff;color:#4338ca;font-weight:700;text-decoration:none;">시뮬레이터 열기</a>
+                   <button id="ai-curator-hud-close" style="padding:7px 14px;border-radius:10px;border:none;background:#0f172a;color:#fff;font-weight:700;cursor:pointer;">닫기</button>
+               </div>`
+            : `<div style="margin-top:8px;font-size:11px;color:#64748b;">※ REST API로 직접 처리 중이므로 다른 창으로 이동해도 중단되지 않습니다.</div>`;
+
+    root.innerHTML =
+        `<div style="background:${palette.bg};color:#fff;padding:11px 14px;display:flex;align-items:center;justify-content:space-between;gap:8px;">` +
+        `<div style="font-weight:800;font-size:13px;">🤖 AI Curator → RACE v2 (v${esc(hudState.version)})</div>` +
+        `<span style="background:rgba(255,255,255,0.22);padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;">${esc(palette.badge)}</span>` +
+        `</div>` +
+        `<div style="padding:12px 14px;max-height:360px;overflow-y:auto;">` +
+        `<div style="font-weight:700;color:#0f172a;margin-bottom:6px;">${esc(hudState.headline)}</div>` +
+        `<div style="font-size:11.5px;color:#334155;">${rowsHtml}</div>` +
+        `${footerHtml}` +
+        `</div>`;
+
+    const closeBtn = document.getElementById("ai-curator-hud-close");
+    if (closeBtn) closeBtn.onclick = () => root.remove();
+}
+
+async function paintRaceHud(tabId, hudState) {
+    if (!tabId) return;
+    try {
+        await chrome.scripting.executeScript({
+            target: { tabId },
+            args: [hudState],
+            func: renderHudInPage
+        });
+    } catch {
+        // 탭이 아직 로딩 중이거나 닫힌 경우 무시 (API 작업은 계속 진행)
+    }
 }
 
 // --- Helper: AI Curator 탭으로 진행 상황 / 최종 결과 알림 전달 ---
@@ -445,52 +526,49 @@ async function sendProgressToCurator(curatorTabId, message) {
     chrome.tabs.sendMessage(tabId, { type: "RACE_V2_PROGRESS", message }).catch(() => {});
 }
 
-async function sendFinalResult(curatorTabId, ok, summary, alertText) {
-    const tabId = await findCuratorTabId(curatorTabId);
-    if (tabId) {
-        try {
-            await chrome.tabs.sendMessage(tabId, {
-                type: "RACE_V2_RESULT",
-                ok,
-                summary,
-                alertText
-            });
-            return;
-        } catch {}
-        try {
-            await chrome.scripting.executeScript({
-                target: { tabId },
-                args: [alertText],
-                func: (msg) => alert(msg)
-            });
-            return;
-        } catch {}
-    }
-    // AI Curator 탭이 닫혀 있을 때만 폴백으로 RACE v2 탭에 알림 표시
-    try {
-        const fallbackTab = await chrome.tabs.create({ url: `${RACE_V2_ORIGIN}/v2/`, active: true });
-        setTimeout(() => {
-            chrome.scripting.executeScript({
-                target: { tabId: fallbackTab.id },
-                args: [alertText],
-                func: (msg) => alert(msg)
-            }).catch(() => {});
-        }, 2000);
-    } catch (e) {
-        console.error("[AI Curator] 최종 알림 표시 실패:", e, alertText);
-    }
-}
-
-// --- Main Orchestrator: EUXP 완료 후 RACE Admin v2 순수 API 업데이트 (탭 미오픈) ---
+// --- Main Orchestrator: EUXP 완료 후 RACE Admin v2 1탭 HUD + 순수 API 업데이트 ---
 async function runRaceV2UpdateApi(data) {
     const rawRaceId = String(data?.targetRaceId || "").trim();
     const newBlockTitle = String(data?.blockTitle || "").trim();
     const curatorTabId = data?._curatorTabId || null;
     if (!rawRaceId) return;
 
+    const startedAt = Date.now();
+    let raceTabId = null;
+    let heartbeat = null;
+    const hud = {
+        version: EXT_VERSION,
+        status: "running",
+        headline: `대상 확인 중: ${rawRaceId}`,
+        elapsedSec: 0,
+        logs: ["✅ EUXP 편성 주입 완료"]
+    };
+
+    const pushHud = async (headline, logLine = null) => {
+        if (headline) hud.headline = headline;
+        if (logLine) hud.logs.push(logLine);
+        hud.elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+        await paintRaceHud(raceTabId, hud);
+        if (headline) sendProgressToCurator(curatorTabId, headline);
+    };
+
     try {
-        // [STEP 1] session 쿠키에서 인증 토큰 추출 및 실행 계획 수립
-        await sendProgressToCurator(curatorTabId, "🔄 [RACE API] 로그인 세션 및 구조 확인 중...");
+        // 1) RACE Admin v2 창 1개를 먼저 띄워 진행 현황을 바로 보여주고 MV3 Keep-Alive 유지
+        const initType = /\.race$/i.test(rawRaceId) ? "Reference" : "Block";
+        const initUrl = /\.(race|block)$/i.test(rawRaceId)
+            ? buildRaceV2Url(initType, rawRaceId)
+            : `${RACE_V2_ORIGIN}/v2/`;
+        const raceTab = await chrome.tabs.create({ url: initUrl, active: true });
+        raceTabId = raceTab.id;
+
+        // 2초마다 경과시간 갱신 → 사용자 진행 확인 + Chrome MV3 30초 워커 종료 방지
+        heartbeat = setInterval(() => {
+            hud.elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+            paintRaceHud(raceTabId, hud);
+            chrome.runtime.getPlatformInfo(() => {});
+        }, 2000);
+
+        await pushHud("🔄 로그인 세션 및 RACE 구조 조회 중...");
         const session = await getRaceSession();
         const plan = await resolveRacePlan(rawRaceId, session);
         console.log("✅ [RACE API] 실행 계획 수립 완료:", {
@@ -499,53 +577,92 @@ async function runRaceV2UpdateApi(data) {
             buildTargets: plan.buildTargets
         });
 
-        // [STEP 2] 블록 레이블 수정 (PUT /mgmt/blocks/{blockId}/)
+        // 확장자 없는 입력이었으면 확정된 URL로 이동
+        const finalTargetUrl = buildRaceV2Url(
+            plan.raceId ? "Reference" : "Block",
+            plan.raceId || plan.editBlockId
+        );
+        if (initUrl !== finalTargetUrl) {
+            await chrome.tabs.update(raceTabId, { url: finalTargetUrl }).catch(() => {});
+        }
+        await pushHud(
+            `대상 확인 완료 (${plan.editBlockId})`,
+            `✅ 구조 조회 완료: ${plan.buildTargets.map((t) => t.title).join(" → ")}`
+        );
+
+        // 2) 블록 레이블 수정 (PUT /mgmt/blocks/{blockId}/)
         let labelStatus = "변경 생략(빈 타이틀)";
         if (newBlockTitle) {
             if (plan.currentBlockLabel === newBlockTitle) {
-                console.log(`ℹ️ [RACE API] 블록 레이블 이미 동일: ${newBlockTitle}`);
                 labelStatus = `이미 동일 ('${newBlockTitle}')`;
+                await pushHud("블록 레이블 동일 — 바로 빌드 진행", `ℹ️ 블록 레이블 이미 동일: ${newBlockTitle}`);
             } else {
-                await sendProgressToCurator(curatorTabId, `✏️ [RACE API] 블록 레이블 변경 중 (${plan.editBlockId})...`);
+                await pushHud(`✏️ 블록 레이블 변경 중 (${plan.editBlockId})...`);
                 await updateRaceBlockLabelApi(plan.editBlockId, plan.primaryBlockEntity, newBlockTitle, session);
-                console.log(`✅ [RACE API] 블록 레이블 변경 & 검증 완료: ${plan.editBlockId}`);
                 labelStatus = `변경 완료 ('${newBlockTitle}')`;
+                await pushHud("블록 레이블 저장 검증 완료", `✅ 블록 레이블 변경 완료: ${newBlockTitle}`);
             }
         }
 
-        // [STEP 3] 성수/수유 빌드 API 직접 호출 (Block(들) 완료 후 Reference 실행)
+        // 3) 수유 → 성수 순차 빌드 API 직접 호출 (Block 완료 후 3초 여유 → Reference 실행)
         const completedBuilds = [];
-        let hasWarning = false;
-        for (const target of plan.buildTargets) {
+        let hasAsyncAccepted = false;
+        for (let idx = 0; idx < plan.buildTargets.length; idx++) {
+            const target = plan.buildTargets[idx];
             const kindKr = target.type === "Reference" ? "레퍼런스" : "블록";
-            await sendProgressToCurator(curatorTabId, `🚀 [RACE API] ${kindKr} 빌드 실행 중: ${target.title} (성수·수유)...`);
-            const siteResults = await runRaceBuildTargetApi(target);
-            if (siteResults.some((r) => r.warning)) hasWarning = true;
+            if (idx > 0 && target.type === "Reference") {
+                await pushHud("⏳ 블록 반영 대기 후 레퍼런스 빌드 준비 중 (3초)...");
+                await sleep(3000);
+            }
+            const siteResults = await runRaceBuildTargetApi(target, (siteLabel, phase, resultLabel) => {
+                if (phase === "running") {
+                    pushHud(`🚀 ${kindKr} [${target.title}] ${siteLabel} 빌드 요청 중...`);
+                } else if (phase === "done") {
+                    pushHud(null, `✅ ${kindKr} ${target.title} · ${resultLabel}`);
+                }
+            });
+            if (siteResults.some((r) => r.asyncAccepted)) hasAsyncAccepted = true;
             completedBuilds.push(`${kindKr}: ${target.title} [${siteResults.map((r) => r.label).join(" / ")}]`);
         }
 
-        // [STEP 4] 완료 알림 (RACE 탭을 열지 않고 AI Curator 탭에 즉시 보고)
-        const multiNote = plan.isMultiBlock
-            ? `\n※ 다중 블록 레퍼런스입니다. 1번 블록(${plan.editBlockId})의 레이블만 변경했고, 연결된 블록 ${plan.blockIds.length}개와 레퍼런스를 모두 빌드했습니다.`
-            : "";
-        const warnNote = hasWarning
-            ? `\n⚠️ 일부 국사에서 응답 지연 또는 주의 상태가 감지되었습니다. 시뮬레이터(/v2/simulator) 또는 키바나에서 확인해 주세요.`
-            : "";
-        const alertText =
-            `✨ [AI Curator] EUXP 주입 및 RACE v2 API 업데이트 완료!\n\n` +
-            `- 처리 방식: RACE v2 REST API 직접 호출 (v${EXT_VERSION})\n` +
-            `- 블록 레이블(${plan.editBlockId}): ${labelStatus}\n` +
-            `- 성수/수유 빌드 결과 (${completedBuilds.length}건):\n  · ${completedBuilds.join("\n  · ")}` +
-            `${warnNote}${multiNote}`;
+        // 4) 완료 HUD 표시 + AI Curator 탭 토스트 동기화
+        hud.status = "done";
+        hud.headline = "✨ EUXP 주입 및 RACE v2 업데이트 완료!";
+        if (hasAsyncAccepted) {
+            hud.logs.push("ℹ️ 성수 등 지연 국사는 요청이 정상 접수되어 서버에서 비동기 완료됩니다. (키바나/시뮬레이터 확인)");
+        }
+        if (plan.isMultiBlock) {
+            hud.logs.push(`ℹ️ 다중 블록 레퍼런스: 1번 블록(${plan.editBlockId}) 레이블 변경 + 전체 빌드 요청 완료`);
+        }
+        hud.elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+        await paintRaceHud(raceTabId, hud);
 
-        await sendFinalResult(curatorTabId, true, `✅ RACE v2 API 업데이트 완료 (${plan.editBlockId})`, alertText);
+        const summary = `✅ RACE v2 업데이트 완료 (${plan.editBlockId})`;
+        const curatorId = await findCuratorTabId(curatorTabId);
+        if (curatorId) {
+            chrome.tabs.sendMessage(curatorId, { type: "RACE_V2_RESULT", ok: true, summary, alertText: null }).catch(() => {});
+        }
+        console.log("✅ [RACE API] 전체 공정 완료:", completedBuilds);
     } catch (error) {
         console.error("❌ [RACE API] 자동화 중단:", error);
-        const alertText =
-            `❌ [AI Curator] RACE v2 API 업데이트가 중단되었습니다.\n\n` +
-            `사유: ${error.message}\n\n` +
-            `(EUXP 편성 주입은 이미 완료되었습니다. 필요 시 RACE Admin v2 로그인 상태를 확인해 주세요.)`;
-        await sendFinalResult(curatorTabId, false, `❌ RACE v2 API 오류: ${error.message}`, alertText);
+        hud.status = "error";
+        hud.headline = "❌ RACE v2 업데이트 중단";
+        hud.logs.push(`❌ 사유: ${error.message}`);
+        hud.logs.push("ℹ️ EUXP 편성 주입은 이미 완료되었습니다. 필요 시 RACE Admin v2 로그인 상태를 확인해 주세요.");
+        hud.elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+        await paintRaceHud(raceTabId, hud);
+
+        const curatorId = await findCuratorTabId(curatorTabId);
+        if (curatorId) {
+            chrome.tabs.sendMessage(curatorId, {
+                type: "RACE_V2_RESULT",
+                ok: false,
+                summary: `❌ RACE v2 오류: ${error.message}`,
+                alertText: null
+            }).catch(() => {});
+        }
+    } finally {
+        if (heartbeat) clearInterval(heartbeat);
     }
 }
 
@@ -576,7 +693,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         return true;
     }
 
-    // 2. EUXP 완료 -> RACE Admin v2 순수 API 업데이트 실행
+    // 2. EUXP 완료 -> RACE Admin v2 1탭 HUD + 순수 API 업데이트 실행
     if (request.type === "EUXP_COMPLETED") {
         const data = request.data;
 
@@ -588,13 +705,15 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         if (data?.targetRaceId && String(data.targetRaceId).trim() !== "") {
             runRaceV2UpdateApi(data);
         } else {
-            // RACE 미연동(EUXP만) 케이스도 AI Curator 탭에 완료 알림
-            sendFinalResult(
-                data?._curatorTabId || null,
-                true,
-                "✅ EUXP 편성 주입 완료 (RACE 미연동)",
-                "✨ [AI Curator] EUXP 라이브러리 편성 주입이 완료되었습니다! (RACE 미연동 프리셋)"
-            );
+            findCuratorTabId(data?._curatorTabId || null).then((tabId) => {
+                if (!tabId) return;
+                chrome.tabs.sendMessage(tabId, {
+                    type: "RACE_V2_RESULT",
+                    ok: true,
+                    summary: "✅ EUXP 편성 주입 완료 (RACE 미연동)",
+                    alertText: "✨ [AI Curator] EUXP 라이브러리 편성 주입이 완료되었습니다! (RACE 미연동 프리셋)"
+                }).catch(() => {});
+            });
         }
     }
 });
