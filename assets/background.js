@@ -1,8 +1,9 @@
 // background.js (v5.0 - RACE Admin v2 100% Pure REST API)
 
-const EXT_VERSION = "5.0";
+const EXT_VERSION = "5.0.1";
 const RACE_V2_ORIGIN = "http://1.255.152.46:5630";
 const BUILD_TIMEOUT_MS = 90000; // RACE 성수/수유 동기 빌드 응답 대기(90초 — 웹 UI 기본 10초 타임아웃 해소)
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // --- Helper: RACE Admin v2 session 쿠키에서 Race-Bearer 토큰 & 로그인 ID(email) 추출 ---
 async function getRaceSession() {
@@ -357,7 +358,9 @@ async function triggerRaceBuildApi(item, siteKey, siteLabel) {
 
         if (!response.ok) {
             const detail = data?.message || data?.status?.message || `HTTP ${response.status}`;
-            throw new Error(`[${item.title} / ${siteLabel}] 빌드 API 오류: ${detail}`);
+            const err = new Error(`[${item.title} / ${siteLabel}] 빌드 API 오류: ${detail}`);
+            err.isDuplicateSecond = /A job instance already exists/i.test(String(detail));
+            throw err;
         }
 
         const resultStr = String(data?.result || "").toUpperCase();
@@ -389,16 +392,36 @@ async function triggerRaceBuildApi(item, siteKey, siteLabel) {
     }
 }
 
-// 대상 1건에 대해 성수(mgmt_ssu) + 수유(mgmt_suy) 동시 호출
-// (두 국사가 독립 서버이므로 병렬 실행해 대기 시간을 절반으로 단축하며, 블록 완료 후 레퍼런스 실행 순서는 엄격 보장)
+// 대상 1건에 대해 성수(mgmt_ssu) → 1.5초 대기 → 수유(mgmt_suy) 순차 호출
+// 이유: 성수/수유가 Spring Batch JobRepository를 공유하고 start=YYYYMMDDHHMMSS(초 단위)를 키로 사용하므로
+//       동시(같은 초) 호출 시 "A job instance already exists" 충돌이 발생함
 async function runRaceBuildTargetApi(item) {
-    console.log(`▶ [RACE API] ${item.type} (${item.title}) 성수·수유 빌드 호출`);
-    const [ssuRes, suyRes] = await Promise.all([
-        triggerRaceBuildApi(item, "ssu", "성수"),
-        triggerRaceBuildApi(item, "suy", "수유")
-    ]);
-    console.log(`✅ [RACE API] ${item.type} (${item.title}) 결과:`, ssuRes.label, "/", suyRes.label);
-    return [ssuRes, suyRes];
+    const results = [];
+    const sites = [
+        ["ssu", "성수"],
+        ["suy", "수유"]
+    ];
+    for (let i = 0; i < sites.length; i++) {
+        const [siteKey, siteLabel] = sites[i];
+        if (i > 0) await sleep(1500); // 반드시 다른 초(YYYYMMDDHHMMSS)에 시작되도록 보장
+        console.log(`▶ [RACE API] ${item.type} (${item.title}) - ${siteLabel} 빌드 호출`);
+        let res;
+        try {
+            res = await triggerRaceBuildApi(item, siteKey, siteLabel);
+        } catch (err) {
+            // 혹시 타 작업자와 같은 초에 겹쳐 미실행 거절된 경우에만 2초 후 1회 재시도
+            if (err?.isDuplicateSecond) {
+                console.warn(`⚠️ [RACE API] ${item.title} / ${siteLabel} 초 단위 키 충돌 감지 → 2초 후 1회 재시도`);
+                await sleep(2000);
+                res = await triggerRaceBuildApi(item, siteKey, siteLabel);
+            } else {
+                throw err;
+            }
+        }
+        console.log(`✅ [RACE API] ${item.type} (${item.title}) - ${res.label}`);
+        results.push(res);
+    }
+    return results;
 }
 
 // --- Helper: AI Curator 탭으로 진행 상황 / 최종 결과 알림 전달 ---

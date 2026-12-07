@@ -1,7 +1,7 @@
-// content_curator.js (v5.0)
-console.log("🟢 [AI Curator] 익스텐션 감지 스크립트 로드됨 (v5.0 - RACE Pure API)");
+// content_curator.js (v5.0.1)
+console.log("🟢 [AI Curator] 익스텐션 감지 스크립트 로드됨 (v5.0.1 - RACE Pure API)");
 try {
-    document.documentElement.dataset.euxpExtVersion = "5.0";
+    document.documentElement.dataset.euxpExtVersion = "5.0.1";
 } catch (e) {}
 
 // 웹페이지(React) -> 백그라운드(EUXP 실행 요청)
