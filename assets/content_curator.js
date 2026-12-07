@@ -1,7 +1,7 @@
-// content_curator.js (v4.0.2)
-console.log("🟢 [AI Curator] 익스텐션 감지 스크립트 로드됨 (v4.0.2)");
+// content_curator.js (v4.0.3)
+console.log("🟢 [AI Curator] 익스텐션 감지 스크립트 로드됨 (v4.0.3)");
 try {
-    document.documentElement.dataset.euxpExtVersion = "4.0.2";
+    document.documentElement.dataset.euxpExtVersion = "4.0.3";
 } catch (e) {}
 
 window.addEventListener("message", (event) => {

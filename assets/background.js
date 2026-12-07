@@ -507,16 +507,33 @@ async function v2BuildSitePage(expectedUrl, site) {
         confirms[0].click();
 
         // 4. 스낵바 '빌드를 요청했습니다.' 접수 확인
-        await until(() => {
-            const fresh = notices();
-            if (fresh.some((el) => norm(el.textContent) === "빌드를 요청했습니다.")) return true;
-            if (fresh.length) {
-                throw new Error("서버 안내: " + fresh.map((el) => norm(el.textContent)).join(" / "));
-            }
-            return false;
-        }, `${site} 빌드 요청 접수 알림을 확인하지 못했습니다.`, 30000);
+        // 참고: 승인('확인') 클릭 이후 RACE 게이트웨이 지연으로 TimeoutError 스낵바가 떠도
+        // 백엔드에는 요청이 이미 접수되었을 수 있으므로, 중복 재요청 없이 경고로 기록하고 다음 국사/레퍼런스 빌드를 계속 진행
+        try {
+            const noticeResult = await until(() => {
+                const fresh = notices();
+                if (!fresh.length) return false;
+                const texts = fresh.map((el) => norm(el.textContent));
+                if (texts.some((t) => t === "빌드를 요청했습니다.")) {
+                    return { status: "ok" };
+                }
+                const joined = texts.join(" / ");
+                if (/timeout|시간\s*초과/i.test(joined)) {
+                    return { status: "timeout", warning: joined };
+                }
+                throw new Error("서버 안내: " + joined);
+            }, `${site} 빌드 요청 접수 알림 대기 초과(30초)`, 30000);
 
-        return { ok: true, approved: true };
+            if (noticeResult?.status === "timeout") {
+                return { ok: true, approved: true, warning: noticeResult.warning };
+            }
+            return { ok: true, approved: true };
+        } catch (waitErr) {
+            if (approved && /대기 초과|timeout/i.test(String(waitErr?.message || ""))) {
+                return { ok: true, approved: true, warning: waitErr.message };
+            }
+            throw waitErr;
+        }
     } catch (error) {
         return { ok: false, approved, error: error.message };
     }
@@ -527,6 +544,7 @@ async function v2BuildSitePage(expectedUrl, site) {
 // 탭 재사용(tabs.update) 시 발생하는 SPA 로딩 경합 및 이전 스낵바 잔류 문제를 원천 차단
 async function runV2BuildTarget(item) {
     const url = buildRaceV2Url(item.type, item.title);
+    const siteResults = [];
 
     for (const site of ["성수", "수유"]) {
         console.log(`▶ [RACE v2] ${item.type} (${item.title}) - ${site} 빌드 요청`);
@@ -538,13 +556,20 @@ async function runV2BuildTarget(item) {
             if (!res?.ok) {
                 throw new Error(`[${item.title} / ${site}] ${res?.error || "빌드 요청 실패"}`);
             }
-            console.log(`✅ [RACE v2] ${item.type} (${item.title}) - ${site} 빌드 요청 완료`);
+            if (res.warning) {
+                console.warn(`⚠️ [RACE v2] ${item.type} (${item.title}) - ${site}: ${res.warning} (계속 진행)`);
+                siteResults.push(`${site}(⚠️ ${res.warning})`);
+            } else {
+                console.log(`✅ [RACE v2] ${item.type} (${item.title}) - ${site} 빌드 요청 완료`);
+                siteResults.push(`${site}(✓)`);
+            }
         } finally {
             if (workTab) {
                 await chrome.tabs.remove(workTab.id).catch(() => {});
             }
         }
     }
+    return siteResults;
 }
 
 // --- Helper: 알림 표시 (탭 닫힘 등 예외 무시) ---
@@ -621,9 +646,13 @@ async function runRaceV2Update(data) {
         //  - Block 단독 입력: 해당 Block만 성수/수유 빌드
         //  - Reference 입력: 연결된 Block(들) 성수/수유 빌드 → Reference 성수/수유 빌드
         const completedBuilds = [];
+        let hasTimeoutWarning = false;
         for (const target of plan.buildTargets) {
-            await runV2BuildTarget(target);
-            completedBuilds.push(`${target.type === "Reference" ? "레퍼런스" : "블록"}: ${target.title}`);
+            const siteResults = await runV2BuildTarget(target);
+            if (siteResults.some((s) => s.includes("⚠️"))) hasTimeoutWarning = true;
+            completedBuilds.push(
+                `${target.type === "Reference" ? "레퍼런스" : "블록"}: ${target.title} [${siteResults.join(" / ")}]`
+            );
         }
 
         // [STEP 4] 레퍼런스 대상이면 최종 화면을 레퍼런스 상세로 열어두고 완료 알림 표시
@@ -638,12 +667,15 @@ async function runRaceV2Update(data) {
         const multiNote = plan.isMultiBlock
             ? `\n※ 다중 블록 레퍼런스입니다. 1번 블록(${plan.editBlockId})의 레이블만 변경했고, 연결된 블록 ${plan.blockIds.length}개와 레퍼런스를 모두 빌드 요청했습니다.`
             : "";
+        const timeoutNote = hasTimeoutWarning
+            ? `\n⚠️ 일부 국사에서 서버 응답 지연(TimeoutError)이 발생했으나, 요청은 전송된 상태이므로 중복 방지를 위해 재요청하지 않고 나머지 빌드를 계속 진행했습니다.`
+            : "";
         await notifyOnTab(
             tab.id,
             `✨ [AI Curator] EUXP 주입 및 RACE v2 업데이트 요청 완료!\n\n` +
             `- 블록 레이블(${plan.editBlockId}): ${labelStatus}\n` +
             `- 성수/수유 빌드 요청 (${completedBuilds.length}건):\n  · ${completedBuilds.join("\n  · ")}` +
-            `${multiNote}\n\n` +
+            `${timeoutNote}${multiNote}\n\n` +
             `※ 실제 빌드 완료 여부는 시뮬레이터(/v2/simulator) 또는 키바나에서 확인해 주세요.`
         );
     } catch (error) {
@@ -670,7 +702,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 sendResponse({ ok: false, error: chrome.runtime.lastError?.message || "tab_create_failed" });
                 return;
             }
-            sendResponse({ ok: true, version: "4.0.2", tabId: tab.id });
+            sendResponse({ ok: true, version: "4.0.3", tabId: tab.id });
             setTimeout(() => {
                 chrome.tabs.sendMessage(tab.id, {
                     type: "EXECUTE_EUXP_AUTOMATION",
