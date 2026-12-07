@@ -523,19 +523,26 @@ async function v2BuildSitePage(expectedUrl, site) {
 }
 
 // --- Helper: RACE v2 대상 1건에 대해 성수 → 수유 빌드 순차 실행 ---
-async function runV2BuildTarget(tabId, item) {
+// 통합 마스터 v2와 동일하게 각 (항목, 국사)마다 깨끗한 새 작업 탭을 열어
+// 탭 재사용(tabs.update) 시 발생하는 SPA 로딩 경합 및 이전 스낵바 잔류 문제를 원천 차단
+async function runV2BuildTarget(item) {
     const url = buildRaceV2Url(item.type, item.title);
-    const currentTab = await chrome.tabs.get(tabId);
-    if (currentTab.url !== url || currentTab.status !== "complete") {
-        await chrome.tabs.update(tabId, { url });
-        await waitForTabUrl(tabId, url);
-    }
 
     for (const site of ["성수", "수유"]) {
         console.log(`▶ [RACE v2] ${item.type} (${item.title}) - ${site} 빌드 요청`);
-        const res = await runPageScript(tabId, v2BuildSitePage, [url, site]);
-        if (!res?.ok) {
-            throw new Error(`[${item.title} / ${site}] ${res?.error || "빌드 요청 실패"}`);
+        let workTab = null;
+        try {
+            workTab = await chrome.tabs.create({ url, active: false });
+            await waitForTabUrl(workTab.id, url);
+            const res = await runPageScript(workTab.id, v2BuildSitePage, [url, site]);
+            if (!res?.ok) {
+                throw new Error(`[${item.title} / ${site}] ${res?.error || "빌드 요청 실패"}`);
+            }
+            console.log(`✅ [RACE v2] ${item.type} (${item.title}) - ${site} 빌드 요청 완료`);
+        } finally {
+            if (workTab) {
+                await chrome.tabs.remove(workTab.id).catch(() => {});
+            }
         }
     }
 }
@@ -610,16 +617,24 @@ async function runRaceV2Update(data) {
             }
         }
 
-        // [STEP 3] 성수/수유 빌드 순차 실행
+        // [STEP 3] 성수/수유 빌드 순차 실행 (각 항목·국사별 전용 백그라운드 탭 사용)
         //  - Block 단독 입력: 해당 Block만 성수/수유 빌드
         //  - Reference 입력: 연결된 Block(들) 성수/수유 빌드 → Reference 성수/수유 빌드
         const completedBuilds = [];
         for (const target of plan.buildTargets) {
-            await runV2BuildTarget(tab.id, target);
+            await runV2BuildTarget(target);
             completedBuilds.push(`${target.type === "Reference" ? "레퍼런스" : "블록"}: ${target.title}`);
         }
 
-        // [STEP 4] 완료 알림
+        // [STEP 4] 레퍼런스 대상이면 최종 화면을 레퍼런스 상세로 열어두고 완료 알림 표시
+        if (plan.raceId) {
+            const finalUrl = buildRaceV2Url("Reference", plan.raceId);
+            const finalTab = await chrome.tabs.create({ url: finalUrl, active: true });
+            await waitForTabUrl(finalTab.id, finalUrl);
+            if (tab) await chrome.tabs.remove(tab.id).catch(() => {});
+            tab = finalTab;
+        }
+
         const multiNote = plan.isMultiBlock
             ? `\n※ 다중 블록 레퍼런스입니다. 1번 블록(${plan.editBlockId})의 레이블만 변경했고, 연결된 블록 ${plan.blockIds.length}개와 레퍼런스를 모두 빌드 요청했습니다.`
             : "";
@@ -655,7 +670,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 sendResponse({ ok: false, error: chrome.runtime.lastError?.message || "tab_create_failed" });
                 return;
             }
-            sendResponse({ ok: true, version: "4.0.1", tabId: tab.id });
+            sendResponse({ ok: true, version: "4.0.2", tabId: tab.id });
             setTimeout(() => {
                 chrome.tabs.sendMessage(tab.id, {
                     type: "EXECUTE_EUXP_AUTOMATION",
