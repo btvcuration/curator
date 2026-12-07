@@ -1,6 +1,6 @@
 // background.js (v5.1 - RACE Admin v2 Pure REST API + Live Progress HUD + MV3 Keep-Alive)
 
-const EXT_VERSION = "5.1";
+const EXT_VERSION = "5.1.1";
 const RACE_V2_ORIGIN = "http://1.255.152.46:5630";
 // RACE Admin v2 성수(mgmt_ssu) 프록시는 30초에 504 Gateway Time-out을 반환하고
 // 웹 프론트엔드 자체도 10초 타임아웃 후 비동기 접수 완료로 간주함.
@@ -472,7 +472,7 @@ function renderHudInPage(hudState) {
     const footerHtml =
         hudState.status === "done" || hudState.status === "error"
             ? `<div style="display:flex;gap:8px;margin-top:10px;padding-top:8px;border-top:1px solid #e2e8f0;">
-                   <a href="/v2/simulator" target="_blank" style="flex:1;text-align:center;padding:7px 10px;border-radius:10px;background:#eef2ff;color:#4338ca;font-weight:700;text-decoration:none;">시뮬레이터 열기</a>
+                   <button id="ai-curator-hud-sim" style="flex:1;padding:7px 10px;border-radius:10px;border:none;background:#eef2ff;color:#4338ca;font-weight:700;cursor:pointer;">시뮬레이터 열기</button>
                    <button id="ai-curator-hud-close" style="padding:7px 14px;border-radius:10px;border:none;background:#0f172a;color:#fff;font-weight:700;cursor:pointer;">닫기</button>
                </div>`
             : `<div style="margin-top:8px;font-size:11px;color:#64748b;">※ REST API로 직접 처리 중이므로 다른 창으로 이동해도 중단되지 않습니다.</div>`;
@@ -488,6 +488,17 @@ function renderHudInPage(hudState) {
         `${footerHtml}` +
         `</div>`;
 
+    const simBtn = document.getElementById("ai-curator-hud-sim");
+    if (simBtn) {
+        simBtn.onclick = () => {
+            simBtn.disabled = true;
+            simBtn.textContent = "시뮬레이터 이동 중...";
+            window.postMessage(
+                { type: "OPEN_RACE_SIMULATOR", targetTitle: hudState.simulatorTarget || "" },
+                "*"
+            );
+        };
+    }
     const closeBtn = document.getElementById("ai-curator-hud-close");
     if (closeBtn) closeBtn.onclick = () => root.remove();
 }
@@ -540,6 +551,7 @@ async function runRaceV2UpdateApi(data) {
         version: EXT_VERSION,
         status: "running",
         headline: `대상 확인 중: ${rawRaceId}`,
+        simulatorTarget: rawRaceId,
         elapsedSec: 0,
         logs: ["✅ EUXP 편성 주입 완료"]
     };
@@ -578,6 +590,7 @@ async function runRaceV2UpdateApi(data) {
         });
 
         // 확장자 없는 입력이었으면 확정된 URL로 이동
+        hud.simulatorTarget = plan.raceId || plan.editBlockId;
         const finalTargetUrl = buildRaceV2Url(
             plan.raceId ? "Reference" : "Block",
             plan.raceId || plan.editBlockId
@@ -666,8 +679,194 @@ async function runRaceV2UpdateApi(data) {
     }
 }
 
+// --- Helper: RACE Admin v2 시뮬레이터 자동 진입 + 로그인 + 대상 항목 자동 선택 (통합 마스터 v2 패턴) ---
+async function openRaceV2Simulator(tabId, targetTitle) {
+    try {
+        await chrome.tabs.update(tabId, { active: true });
+        const tabBefore = await chrome.tabs.get(tabId);
+        const alreadySim = /^http:\/\/1\.255\.152\.46:5630\/v2\/simulator(?:\/login)?\/?$/.test(tabBefore.url || "");
+
+        // 1) 앱 좌측 메뉴의 시뮬레이터 링크(a[href="/v2/simulator/login"]) 클릭 → Vue 라우터/세션 정상 초기화
+        if (!alreadySim) {
+            let clickedMenu = false;
+            try {
+                const res = await chrome.scripting.executeScript({
+                    target: { tabId },
+                    func: async () => {
+                        for (let attempt = 0; attempt < 25; attempt++) {
+                            const links = [...document.querySelectorAll('a[href="/v2/simulator/login"]')].filter(
+                                (el) =>
+                                    el.isConnected &&
+                                    el.getClientRects().length > 0 &&
+                                    getComputedStyle(el).visibility !== "hidden" &&
+                                    (el.querySelector(".v-list-item-title")?.textContent || el.textContent).trim() === "시뮬레이터"
+                            );
+                            if (links.length === 1) {
+                                links[0].click();
+                                return { clicked: true };
+                            }
+                            // 좌측 메뉴가 접혀 있으면 햄버거/토글 버튼 탐색 없이 잠시 대기
+                            await new Promise((r) => setTimeout(r, 150));
+                        }
+                        return { clicked: false };
+                    }
+                });
+                clickedMenu = !!res?.[0]?.result?.clicked;
+            } catch {
+                // 클릭 직후 풀 페이지 이동으로 컨텍스트가 닫힌 경우 정상 진행
+                clickedMenu = true;
+            }
+            if (!clickedMenu) {
+                await chrome.tabs.update(tabId, { url: `${RACE_V2_ORIGIN}/v2/simulator/login` });
+            }
+        }
+
+        // 2) /v2/simulator/login 자동 로그인 버튼 클릭 후 /v2/simulator 도착 대기
+        let clickedLogin = false;
+        let ready = false;
+        for (let attempt = 0; attempt < 120; attempt++) {
+            await sleep(250);
+            const t = await chrome.tabs.get(tabId);
+            if (t.status !== "complete" || !t.url) continue;
+            let u;
+            try { u = new URL(t.url); } catch { continue; }
+            if (u.origin !== RACE_V2_ORIGIN) break;
+            if (/^\/v2\/simulator\/?$/.test(u.pathname)) {
+                ready = true;
+                break;
+            }
+            if (!/^\/v2\/simulator\/login\/?$/.test(u.pathname) || clickedLogin) continue;
+            try {
+                const res = await chrome.scripting.executeScript({
+                    target: { tabId },
+                    func: () => {
+                        if (!/^\/v2\/simulator\/login\/?$/.test(location.pathname)) return { waiting: true };
+                        const visible = (el) =>
+                            el.isConnected &&
+                            el.getClientRects().length > 0 &&
+                            !el.disabled &&
+                            !el.closest("#race-unified-panel, #ai-curator-race-hud");
+                        let candidates = [...document.querySelectorAll(".btn_login")].filter(visible);
+                        if (!candidates.length) {
+                            candidates = [...document.querySelectorAll('button, input[type="submit"], a[role="button"]')].filter(
+                                (el) => visible(el) && (el.textContent || el.value || "").trim() === "로그인"
+                            );
+                        }
+                        if (candidates.length === 1) {
+                            candidates[0].click();
+                            return { clicked: true };
+                        }
+                        return { waiting: true };
+                    }
+                });
+                if (res?.[0]?.result?.clicked) clickedLogin = true;
+            } catch {}
+        }
+
+        // 3) 시뮬레이터 도착 후 방금 업데이트한 레퍼런스/블록 자동 검색 & 선택
+        const cleanTitle = String(targetTitle || "").trim();
+        if (ready && cleanTitle && /\.(race|block)$/i.test(cleanTitle)) {
+            await chrome.scripting.executeScript({
+                target: { tabId },
+                args: [cleanTitle],
+                func: async (titleStr) => {
+                    const norm = (text) => String(text || "").replace(/\s+/g, " ").trim();
+                    const visible = (el) =>
+                        el &&
+                        el.isConnected &&
+                        el.getClientRects().length > 0 &&
+                        getComputedStyle(el).visibility !== "hidden" &&
+                        !el.closest("#race-unified-panel, #ai-curator-race-hud");
+                    const wait = (read, timeout = 20000) =>
+                        new Promise((resolve) => {
+                            const start = performance.now();
+                            const tick = () => {
+                                try {
+                                    const val = read();
+                                    if (val) return resolve(val);
+                                } catch {}
+                                if (performance.now() - start >= timeout) return resolve(null);
+                                setTimeout(tick, 200);
+                            };
+                            tick();
+                        });
+
+                    const categoryName = /\.race$/i.test(titleStr) ? "레퍼런스" : "블록";
+                    const combo = await wait(() =>
+                        [...document.querySelectorAll('input[role="combobox"][aria-label="카테고리 선택"]')].find(visible)
+                    );
+                    if (!combo) return;
+                    const control = combo.closest(".v-field");
+                    if (!control) return;
+                    const categoryValue = () => norm(control.querySelector(".v-select__selection-text")?.textContent || combo.value);
+                    const menuContent = () => {
+                        const ids = [...new Set([combo, control]
+                            .flatMap((el) => [el.getAttribute("aria-controls"), el.getAttribute("aria-owns")])
+                            .filter(Boolean)
+                            .flatMap((v) => v.split(/\s+/)))];
+                        return ids
+                            .map((id) => document.getElementById(id))
+                            .filter(Boolean)
+                            .map((root) => root.querySelector(".v-overlay__content") || root)
+                            .find(visible) || null;
+                    };
+
+                    if (categoryValue() !== categoryName) {
+                        if (!menuContent()) {
+                            combo.focus();
+                            combo.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, buttons: 1 }));
+                            combo.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0 }));
+                            combo.click();
+                        }
+                        const menu = await wait(menuContent, 8000);
+                        if (menu) {
+                            const option = await wait(
+                                () =>
+                                    [...menu.querySelectorAll('[role="option"]')].find(
+                                        (el) => visible(el) && norm(el.querySelector(".v-list-item-title")?.textContent) === categoryName
+                                    ),
+                                8000
+                            );
+                            if (option) option.click();
+                            await wait(() => categoryValue() === categoryName, 5000);
+                        }
+                    }
+                    if (menuContent()) {
+                        combo.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", code: "Tab", bubbles: true }));
+                    }
+
+                    const search = await wait(() =>
+                        [...document.querySelectorAll('input[aria-label="항목 검색"][placeholder="검색"]')].find(
+                            (el) => visible(el) && !el.disabled && !el.readOnly && !el.closest(".v-overlay--active")
+                        )
+                    );
+                    if (!search) return;
+                    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(search, titleStr);
+                    search.dispatchEvent(new Event("input", { bubbles: true }));
+                    search.dispatchEvent(new Event("change", { bubbles: true }));
+
+                    const item = await wait(() =>
+                        [...document.querySelectorAll('[role="listitem"][aria-label]')].find(
+                            (el) => visible(el) && el.getAttribute("aria-label") === titleStr
+                        )
+                    );
+                    if (item) item.click();
+                }
+            });
+        }
+    } catch (err) {
+        console.error("❌ [RACE Simulator] 이동 오류:", err);
+    }
+}
+
 // --- Message Router ---
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    // 0. RACE HUD에서 시뮬레이터 열기 요청
+    if (request.type === "OPEN_RACE_SIMULATOR" && sender?.tab?.id) {
+        openRaceV2Simulator(sender.tab.id, request.targetTitle || "");
+        return;
+    }
+
     // 1. EUXP 탭 열고 주입 (요청을 보낸 AI Curator 탭 ID 보존)
     if (request.type === "OPEN_EUXP_AND_UPLOAD") {
         const euxpUrl = "https://euxp.skbroadband.com:8443/menu/libmen/libMen.do";

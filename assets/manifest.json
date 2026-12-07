@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "EUXP & RACE AI 큐레이터 연동기",
-  "version": "5.1",
+  "version": "5.1.1",
   "description": "AI Curator 데이터를 EUXP에 주입하고 RACE Admin v2 REST API로 블록 레이블 변경 및 성수/수유 빌드를 실시간 진행 현황과 함께 처리합니다.",
   "permissions": [
     "tabs",

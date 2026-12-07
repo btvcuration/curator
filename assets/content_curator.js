@@ -1,13 +1,29 @@
-// content_curator.js (v5.1)
-console.log("🟢 [AI Curator] 익스텐션 감지 스크립트 로드됨 (v5.1 - RACE Pure API + Live HUD)");
+// content_curator.js (v5.1.1)
+console.log("🟢 [AI Curator] 익스텐션 감지 스크립트 로드됨 (v5.1.1 - RACE Pure API + Live HUD + Simulator)");
 try {
-    document.documentElement.dataset.euxpExtVersion = "5.1";
+    document.documentElement.dataset.euxpExtVersion = "5.1.1";
 } catch (e) {}
 
-// 웹페이지(React) -> 백그라운드(EUXP 실행 요청)
+// 웹페이지(React) / HUD -> 백그라운드 메시지 브리지
 window.addEventListener("message", (event) => {
-    if (event.source !== window) return;
-    if (!event.data || event.data.type !== "SEND_TO_EUXP") return;
+    if (event.source !== window || !event.data) return;
+
+    // 1) RACE HUD의 '시뮬레이터에서 확인' 버튼 클릭 전달
+    if (event.data.type === "OPEN_RACE_SIMULATOR") {
+        try {
+            if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
+                chrome.runtime.sendMessage({
+                    type: "OPEN_RACE_SIMULATOR",
+                    targetTitle: event.data.targetTitle || ""
+                });
+            }
+        } catch (err) {
+            console.error("❌ [AI Curator] 시뮬레이터 이동 요청 실패:", err);
+        }
+        return;
+    }
+
+    if (event.data.type !== "SEND_TO_EUXP") return;
 
     console.log("🟢 [AI Curator] 엑셀 데이터 수신, 백그라운드로 전달합니다.");
 
