@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "EUXP & RACE AI 큐레이터 연동기",
-  "version": "3.0",
-  "description": "AI Curator 데이터를 EUXP에 주입하고 RACE 블록명 변경 및 블록/레퍼런스 다중 빌드까지 원스톱으로 처리합니다.",
+  "version": "4.0",
+  "description": "AI Curator 데이터를 EUXP에 주입하고 RACE Admin v2 블록 레이블 변경 및 성수/수유 빌드까지 원스톱으로 처리합니다.",
   "permissions": [
     "tabs",
     "scripting"

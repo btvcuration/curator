@@ -107,6 +107,8 @@
         const Users = (p) => <Icon name="Users" {...p} />;
         const Play = (p) => <Icon name="Play" {...p} />;
         const Tv = (p) => <Icon name="Tv" {...p} />;
+        const Lock = (p) => <Icon name="Lock" {...p} />;
+        const Globe = (p) => <Icon name="Globe" {...p} />;
         
 
         // --- CONFIGURATION ---
@@ -2740,8 +2742,399 @@
             );
         };
 
-        // ⚙️ [추가] 관리자 센터 메인 컨테이너 (관리자 전용 — 6개 전체 탭)
-        const AdminCenterView = ({ auth, activeTab, onTabChange, dbData, pendingSignups, onPendingChange, onClose, onAuthExpired, showToast, onReloadDb }) => {
+        // 🗂️ [추가] 관리자 센터 > 프리셋 관리 탭 (전체 프리셋 조회 · 공개/비공개 전환 · 소유자 관리)
+        const AdminPresetsTab = ({ auth, call, showToast, onPresetsChanged }) => {
+            const [presets, setPresets] = useState([]);
+            const [users, setUsers] = useState([]);
+            const [loading, setLoading] = useState(true);
+            const [search, setSearch] = useState('');
+            const [visFilter, setVisFilter] = useState('all'); // all | public | private
+            const [ownerFilter, setOwnerFilter] = useState('all');
+            const [editModal, setEditModal] = useState(null); // null | { isNew, originalLabel, label, libId, raceId, visibility, ownerId }
+            const [saving, setSaving] = useState(false);
+
+            const loadAll = async () => {
+                setLoading(true);
+                try {
+                    const [pRes, uRes] = await Promise.all([
+                        call({ mode: 'get_presets' }),
+                        call({ mode: 'user_list' }).catch(() => ({ users: [] }))
+                    ]);
+                    const list = Array.isArray(pRes.data) ? pRes.data : [];
+                    setPresets(list);
+                    if (onPresetsChanged) onPresetsChanged(list);
+                    if (Array.isArray(uRes.users)) setUsers(uRes.users);
+                } catch (e) {
+                    showToast(`⚠️ 프리셋 불러오기 실패: ${e.message}`);
+                } finally {
+                    setLoading(false);
+                }
+            };
+
+            useEffect(() => { loadAll(); }, []);
+
+            const stats = useMemo(() => {
+                let pub = 0, priv = 0, shared = 0;
+                presets.forEach(p => {
+                    if (p.visibility === 'private') priv++; else pub++;
+                    if (!p.ownerId) shared++;
+                });
+                return { total: presets.length, pub, priv, shared };
+            }, [presets]);
+
+            const ownerOptions = useMemo(() => {
+                const map = new Map();
+                presets.forEach(p => {
+                    if (p.ownerId) map.set(p.ownerId, p.ownerName || p.ownerId);
+                });
+                return Array.from(map.entries());
+            }, [presets]);
+
+            const filtered = useMemo(() => {
+                const q = search.trim().toLowerCase();
+                return presets.filter(p => {
+                    if (visFilter !== 'all' && (p.visibility || 'public') !== visFilter) return false;
+                    if (ownerFilter === '__shared__' && p.ownerId) return false;
+                    if (ownerFilter !== 'all' && ownerFilter !== '__shared__' && p.ownerId !== ownerFilter) return false;
+                    if (q) {
+                        const hay = `${p.label} ${p.libId} ${p.raceId} ${p.ownerId} ${p.ownerName}`.toLowerCase();
+                        if (!hay.includes(q)) return false;
+                    }
+                    return true;
+                });
+            }, [presets, search, visFilter, ownerFilter]);
+
+            const syncList = (nextList) => {
+                setPresets(nextList);
+                if (onPresetsChanged) onPresetsChanged(nextList);
+            };
+
+            const handleToggleVisibility = async (p) => {
+                const nextVis = p.visibility === 'private' ? 'public' : 'private';
+                try {
+                    const res = await call({
+                        mode: 'save_preset',
+                        originalLabel: p.label,
+                        label: p.label,
+                        libId: p.libId,
+                        raceId: p.raceId || '',
+                        visibility: nextVis,
+                        ownerId: p.ownerId || '',
+                        ownerName: p.ownerName || ''
+                    });
+                    const saved = res.preset;
+                    syncList(presets.map(item => item.label === p.label ? saved : item));
+                    showToast(`✅ '${p.label}' → ${nextVis === 'private' ? '비공개' : '공개'}로 변경됨`);
+                } catch (e) {
+                    showToast(`⚠️ 변경 실패: ${e.message}`);
+                }
+            };
+
+            const handleSaveModal = async () => {
+                if (!editModal) return;
+                const label = String(editModal.label || '').trim();
+                const libId = String(editModal.libId || '').trim();
+                if (!label || !libId) {
+                    showToast('프리셋 이름과 라이브러리 ID는 필수입니다.');
+                    return;
+                }
+                setSaving(true);
+                try {
+                    const matchedUser = users.find(u => u.id === editModal.ownerId);
+                    const res = await call({
+                        mode: 'save_preset',
+                        originalLabel: editModal.isNew ? '' : editModal.originalLabel,
+                        label,
+                        libId,
+                        raceId: String(editModal.raceId || '').trim(),
+                        visibility: editModal.visibility || 'public',
+                        ownerId: editModal.ownerId || '',
+                        ownerName: matchedUser ? matchedUser.name : (editModal.ownerName || '')
+                    });
+                    const saved = res.preset;
+                    const oldKey = editModal.isNew ? saved.label : editModal.originalLabel;
+                    const nextList = editModal.isNew
+                        ? [...presets.filter(x => x.label !== saved.label), saved]
+                        : presets.map(x => x.label === oldKey ? saved : x);
+                    syncList(nextList);
+                    setEditModal(null);
+                    showToast(`✅ '${saved.label}' 프리셋이 저장되었습니다.`);
+                } catch (e) {
+                    showToast(`⚠️ 저장 실패: ${e.message}`);
+                } finally {
+                    setSaving(false);
+                }
+            };
+
+            const handleDelete = async (p) => {
+                if (!window.confirm(`'${p.label}' 프리셋을 삭제하시겠습니까?\n(소유자: ${p.ownerName || p.ownerId || '공용'})`)) return;
+                try {
+                    await call({ mode: 'delete_preset', label: p.label });
+                    syncList(presets.filter(x => x.label !== p.label));
+                    showToast(`🗑️ '${p.label}' 프리셋을 삭제했습니다.`);
+                } catch (e) {
+                    showToast(`⚠️ 삭제 실패: ${e.message}`);
+                }
+            };
+
+            const renderRaceBadge = (raceId) => {
+                const v = String(raceId || '').trim();
+                if (!v) return <span className="text-gray-300">-</span>;
+                const isRef = /\.race$/i.test(v);
+                const isBlock = /\.block$/i.test(v);
+                return (
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-mono text-[11px] text-gray-700 break-all">{v}</span>
+                        {isRef && <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 whitespace-nowrap">Reference</span>}
+                        {isBlock && <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 whitespace-nowrap">Block</span>}
+                        {!isRef && !isBlock && <span title="확장자(.race/.block)가 없어 자동 판별됩니다" className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 whitespace-nowrap">확장자 없음</span>}
+                    </div>
+                );
+            };
+
+            return (
+                <div className="space-y-4">
+                    {/* 요약 KPI */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <div className="bg-white border border-gray-200 rounded-2xl p-4 shadow-sm">
+                            <div className="text-[11px] font-bold text-gray-400">전체 프리셋</div>
+                            <div className="text-2xl font-extrabold text-gray-900 mt-1">{stats.total}</div>
+                        </div>
+                        <div className="bg-white border border-emerald-200 rounded-2xl p-4 shadow-sm">
+                            <div className="text-[11px] font-bold text-emerald-600 flex items-center gap-1"><Globe size={12} /> 공개 (전체 공유)</div>
+                            <div className="text-2xl font-extrabold text-emerald-700 mt-1">{stats.pub}</div>
+                        </div>
+                        <div className="bg-white border border-amber-200 rounded-2xl p-4 shadow-sm">
+                            <div className="text-[11px] font-bold text-amber-600 flex items-center gap-1"><Lock size={12} /> 비공개 (담당자 전용)</div>
+                            <div className="text-2xl font-extrabold text-amber-700 mt-1">{stats.priv}</div>
+                        </div>
+                        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
+                            <div className="text-[11px] font-bold text-slate-500">공용 (작성자 미지정)</div>
+                            <div className="text-2xl font-extrabold text-slate-800 mt-1">{stats.shared}</div>
+                        </div>
+                    </div>
+
+                    {/* 필터 & 액션 바 */}
+                    <div className="bg-white border border-gray-200 rounded-2xl p-4 shadow-sm flex flex-wrap items-center gap-2.5">
+                        <div className="relative flex-1 min-w-[220px]">
+                            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                            <input
+                                type="text"
+                                value={search}
+                                onChange={e => setSearch(e.target.value)}
+                                placeholder="프리셋명, 라이브러리 ID, RACE ID, 작성자 검색..."
+                                className="w-full pl-9 pr-3 py-2 text-xs bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:border-indigo-500"
+                            />
+                        </div>
+                        <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-xl">
+                            {[['all', '전체'], ['public', '🌐 공개'], ['private', '🔒 비공개']].map(([k, lbl]) => (
+                                <button
+                                    key={k}
+                                    onClick={() => setVisFilter(k)}
+                                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-all ${visFilter === k ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}
+                                >
+                                    {lbl}
+                                </button>
+                            ))}
+                        </div>
+                        <select
+                            value={ownerFilter}
+                            onChange={e => setOwnerFilter(e.target.value)}
+                            className="text-xs font-medium bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 focus:outline-none focus:border-indigo-500"
+                        >
+                            <option value="all">소유자: 전체</option>
+                            <option value="__shared__">공용 (미지정)</option>
+                            {ownerOptions.map(([id, name]) => (
+                                <option key={id} value={id}>{name} ({id})</option>
+                            ))}
+                        </select>
+                        <button
+                            onClick={() => setEditModal({ isNew: true, originalLabel: '', label: '', libId: '', raceId: '', visibility: 'public', ownerId: '', ownerName: '' })}
+                            className="px-3.5 py-2 rounded-xl text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm whitespace-nowrap"
+                        >
+                            + 신규 프리셋
+                        </button>
+                        <button
+                            onClick={loadAll}
+                            disabled={loading}
+                            className="p-2 rounded-xl border border-gray-200 text-gray-500 hover:bg-gray-50"
+                            title="새로고침"
+                        >
+                            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+                        </button>
+                    </div>
+
+                    {/* 테이블 */}
+                    <div className="bg-white border border-gray-200 rounded-2xl shadow-sm overflow-hidden">
+                        {loading ? (
+                            <div className="p-10 text-center text-xs text-gray-400">프리셋 목록을 불러오는 중...</div>
+                        ) : filtered.length === 0 ? (
+                            <div className="p-10 text-center text-xs text-gray-400">조건에 맞는 프리셋이 없습니다.</div>
+                        ) : (
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-left border-collapse">
+                                    <thead>
+                                        <tr className="bg-gray-50 border-b border-gray-200 text-[11px] font-bold text-gray-500">
+                                            <th className="px-4 py-3 whitespace-nowrap">프리셋명</th>
+                                            <th className="px-4 py-3 whitespace-nowrap">라이브러리 ID</th>
+                                            <th className="px-4 py-3 whitespace-nowrap">RACE ID</th>
+                                            <th className="px-4 py-3 whitespace-nowrap">공개 범위</th>
+                                            <th className="px-4 py-3 whitespace-nowrap">소유자</th>
+                                            <th className="px-4 py-3 whitespace-nowrap">수정일시</th>
+                                            <th className="px-4 py-3 text-right whitespace-nowrap">관리</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-gray-100 text-xs">
+                                        {filtered.map(p => (
+                                            <tr key={p.label} className="hover:bg-gray-50/70 transition-colors">
+                                                <td className="px-4 py-3 font-bold text-gray-900">{p.label}</td>
+                                                <td className="px-4 py-3 font-mono text-[11px] text-gray-700 whitespace-nowrap">{p.libId || '-'}</td>
+                                                <td className="px-4 py-3">{renderRaceBadge(p.raceId)}</td>
+                                                <td className="px-4 py-3 whitespace-nowrap">
+                                                    <button
+                                                        onClick={() => handleToggleVisibility(p)}
+                                                        title="클릭하여 공개/비공개 전환"
+                                                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all whitespace-nowrap ${
+                                                            p.visibility === 'private'
+                                                                ? 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100'
+                                                                : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                                                        }`}
+                                                    >
+                                                        {p.visibility === 'private' ? <><Lock size={11} /> 비공개</> : <><Globe size={11} /> 공개</>}
+                                                    </button>
+                                                </td>
+                                                <td className="px-4 py-3 whitespace-nowrap">
+                                                    {p.ownerId ? (
+                                                        <span className="text-gray-700 font-medium">{p.ownerName || p.ownerId} <span className="text-gray-400 font-mono text-[10px]">({p.ownerId})</span></span>
+                                                    ) : (
+                                                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">공용</span>
+                                                    )}
+                                                </td>
+                                                <td className="px-4 py-3 font-mono text-[11px] text-gray-400 whitespace-nowrap">{p.updatedAt || '-'}</td>
+                                                <td className="px-4 py-3 text-right whitespace-nowrap">
+                                                    <div className="inline-flex items-center gap-1.5">
+                                                        <button
+                                                            onClick={() => setEditModal({
+                                                                isNew: false,
+                                                                originalLabel: p.label,
+                                                                label: p.label,
+                                                                libId: p.libId || '',
+                                                                raceId: p.raceId || '',
+                                                                visibility: p.visibility || 'public',
+                                                                ownerId: p.ownerId || '',
+                                                                ownerName: p.ownerName || ''
+                                                            })}
+                                                            className="px-2.5 py-1.5 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 font-bold text-[11px] whitespace-nowrap"
+                                                        >
+                                                            수정
+                                                        </button>
+                                                        <button
+                                                            onClick={() => handleDelete(p)}
+                                                            className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 font-bold text-[11px] whitespace-nowrap"
+                                                        >
+                                                            삭제
+                                                        </button>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* 관리자 프리셋 추가/수정 모달 */}
+                    {editModal && (
+                        <div className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4" onClick={e => e.target === e.currentTarget && setEditModal(null)}>
+                            <div className="bg-white w-full max-w-md rounded-3xl p-6 space-y-4 shadow-2xl">
+                                <div className="flex justify-between items-center border-b border-gray-100 pb-3">
+                                    <h3 className="text-base font-extrabold text-gray-900">{editModal.isNew ? '신규 프리셋 등록 (관리자)' : '프리셋 수정 (관리자)'}</h3>
+                                    <button onClick={() => setEditModal(null)} className="text-gray-400 hover:text-gray-600"><X size={18} /></button>
+                                </div>
+                                <div className="space-y-3">
+                                    <div>
+                                        <label className="text-[11px] font-bold text-gray-500 block mb-1">프리셋 이름 (필수)</label>
+                                        <input
+                                            type="text"
+                                            value={editModal.label}
+                                            onChange={e => setEditModal({ ...editModal, label: e.target.value })}
+                                            className="w-full border border-gray-300 rounded-xl px-3 py-2 text-sm bg-gray-50 focus:outline-none focus:border-indigo-500"
+                                            placeholder="예: 시연_테스트"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="text-[11px] font-bold text-gray-500 block mb-1">라이브러리 ID (필수)</label>
+                                        <input
+                                            type="text"
+                                            value={editModal.libId}
+                                            onChange={e => setEditModal({ ...editModal, libId: e.target.value })}
+                                            className="w-full border border-gray-300 rounded-xl px-3 py-2 text-sm font-mono bg-gray-50 focus:outline-none focus:border-indigo-500"
+                                            placeholder="예: NB2000012460"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="text-[11px] font-bold text-gray-500 block mb-1">RACE ID (선택 · .race 또는 .block 포함 권장)</label>
+                                        <input
+                                            type="text"
+                                            value={editModal.raceId}
+                                            onChange={e => setEditModal({ ...editModal, raceId: e.target.value })}
+                                            className="w-full border border-gray-300 rounded-xl px-3 py-2 text-sm font-mono bg-gray-50 focus:outline-none focus:border-indigo-500"
+                                            placeholder="예: test_AI_curator.race 또는 h_mb4_...block"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="text-[11px] font-bold text-gray-500 block mb-1.5">공개 범위</label>
+                                        <div className="grid grid-cols-2 gap-2">
+                                            <button
+                                                type="button"
+                                                onClick={() => setEditModal({ ...editModal, visibility: 'public' })}
+                                                className={`flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold border transition-all ${editModal.visibility !== 'private' ? 'bg-emerald-50 border-emerald-400 text-emerald-800 shadow-sm' : 'bg-gray-50 border-gray-200 text-gray-500 hover:bg-gray-100'}`}
+                                            >
+                                                <Globe size={13} /> 공개 (전체)
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setEditModal({ ...editModal, visibility: 'private' })}
+                                                className={`flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold border transition-all ${editModal.visibility === 'private' ? 'bg-amber-50 border-amber-400 text-amber-800 shadow-sm' : 'bg-gray-50 border-gray-200 text-gray-500 hover:bg-gray-100'}`}
+                                            >
+                                                <Lock size={13} /> 비공개 (소유자만)
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label className="text-[11px] font-bold text-gray-500 block mb-1">소유자 지정</label>
+                                        <select
+                                            value={editModal.ownerId}
+                                            onChange={e => {
+                                                const id = e.target.value;
+                                                const u = users.find(x => x.id === id);
+                                                setEditModal({ ...editModal, ownerId: id, ownerName: u ? u.name : '' });
+                                            }}
+                                            className="w-full border border-gray-300 rounded-xl px-3 py-2 text-sm bg-gray-50 focus:outline-none focus:border-indigo-500"
+                                        >
+                                            <option value="">공용 (작성자 미지정)</option>
+                                            {users.filter(u => u.status === 'Y').map(u => (
+                                                <option key={u.id} value={u.id}>{u.name} ({u.id}) {u.role === '관리자' ? '· 관리자' : ''}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                </div>
+                                <div className="flex gap-2 pt-2">
+                                    <button onClick={() => setEditModal(null)} className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-gray-100 text-gray-600 hover:bg-gray-200">취소</button>
+                                    <button onClick={handleSaveModal} disabled={saving} className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50">
+                                        {saving ? '저장 중...' : '저장하기'}
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        // ⚙️ [추가] 관리자 센터 메인 컨테이너 (관리자 전용 — 7개 전체 탭)
+        const AdminCenterView = ({ auth, activeTab, onTabChange, dbData, pendingSignups, onPendingChange, onPresetsChanged, onClose, onAuthExpired, showToast, onReloadDb }) => {
             const [promptFocusKey, setPromptFocusKey] = useState('');
             const call = async (body) => {
                 const j = await gasPost({ ...body, token: auth.token });
@@ -2760,6 +3153,7 @@
                 { id: 'briefing', label: '브리핑 & 실행 제어', icon: Send },
                 { id: 'prompts', label: '프롬프트 관리', icon: Edit3 },
                 { id: 'collector', label: '수집 로직 설정', icon: Sliders },
+                { id: 'presets', label: '프리셋 관리', icon: Server },
                 { id: 'titles', label: '편성타이틀 업데이트', icon: Database },
                 { id: 'users', label: '사용자 · AI 모델', icon: Users, badge: pendingSignups },
             ];
@@ -2773,7 +3167,7 @@
                                 <Shield size={20} className="text-slate-800" /> 관리자 센터
                                 <span className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">관리자 전용</span>
                             </h2>
-                            <p className="text-xs text-gray-500 mt-0.5">Live DB 매핑 정비 · 브리핑 제어 · 프롬프트 · 수집 로직 · 편성타이틀 · 계정/AI 모델을 한 곳에서 운영합니다.</p>
+                            <p className="text-xs text-gray-500 mt-0.5">Live DB 매핑 · 브리핑 · 프롬프트 · 수집 로직 · 프리셋 · 편성타이틀 · 계정/AI 모델을 한 곳에서 운영합니다.</p>
                         </div>
                         <button onClick={onClose} className="flex items-center gap-1 text-xs font-bold text-gray-600 bg-white border border-gray-200 hover:bg-gray-50 px-3.5 py-2 rounded-xl shadow-sm">
                             <X size={14} /> 큐레이터로 돌아가기
@@ -2789,7 +3183,7 @@
                                 <button
                                     key={t.id}
                                     onClick={() => onTabChange(t.id)}
-                                    className={`flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all ${active ? 'bg-slate-900 text-white shadow-sm' : 'text-gray-600 hover:bg-gray-100'}`}
+                                    className={`flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap ${active ? 'bg-slate-900 text-white shadow-sm' : 'text-gray-600 hover:bg-gray-100'}`}
                                 >
                                     <IconComp size={14} />
                                     <span>{t.label}</span>
@@ -2807,6 +3201,7 @@
                         {activeTab === 'briefing' && <AdminBriefingOpsTab call={call} showToast={showToast} onOpenPrompt={openPromptByKey} />}
                         {activeTab === 'prompts' && <AdminPromptsTab call={call} showToast={showToast} initialKey={promptFocusKey} />}
                         {activeTab === 'collector' && <AdminCollectorTab call={call} showToast={showToast} />}
+                        {activeTab === 'presets' && <AdminPresetsTab auth={auth} call={call} showToast={showToast} onPresetsChanged={onPresetsChanged} />}
                         {activeTab === 'titles' && (
                             <TitleImportView
                                 auth={auth}
@@ -3296,29 +3691,55 @@
             const [prevViewState, setPrevViewState] = useState("idle");
             const [adminTab, setAdminTab] = useState("mapping");
             
-            // [NEW] 프리셋 및 타겟 ID 관리
-            const [presetMappings, setPresetMappings] = useState([
-                { label: "테스트 블록 A (김무열)", libId: "NB2000012458", raceId: "RACE_TEST_001" },
-                { label: "테스트 블록 B", libId: "LIB_TEST_02", raceId: "RACE_TEST_002" }
-            ]);
+            // [NEW] 프리셋 및 타겟 ID 관리 (공개/비공개 + 소유자별 그룹)
+            const [presetMappings, setPresetMappings] = useState([]);
             const [selectedPreset, setSelectedPreset] = useState("");
-            // 👤 [추가] 내가 만들거나 수정한 프리셋을 먼저 (최근 수정순), 나머지는 시트 순서대로
+            const selectedPresetObj = useMemo(
+                () => (presetMappings || []).find(p => p.label === selectedPreset) || null,
+                [presetMappings, selectedPreset]
+            );
+            const canEditSelectedPreset = useMemo(() => {
+                if (!selectedPresetObj || !auth) return false;
+                if (auth.role === '관리자') return true;
+                if (typeof selectedPresetObj.canEdit === 'boolean') return selectedPresetObj.canEdit;
+                const me = String(auth.id || '').toLowerCase();
+                return !!selectedPresetObj.ownerId && String(selectedPresetObj.ownerId).toLowerCase() === me;
+            }, [selectedPresetObj, auth]);
+
             const presetGroups = useMemo(() => {
                 const me = String((auth && auth.id) || '').toLowerCase();
+                const isAdmin = auth && auth.role === '관리자';
                 const list = presetMappings || [];
-                const mine = list.filter(p => me && String(p.ownerId || '').toLowerCase() === me)
+                const mine = list
+                    .filter(p => me && String(p.ownerId || '').toLowerCase() === me)
                     .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
-                return { mine, others: list.filter(p => !mine.includes(p)) };
-            }, [presetMappings, auth && auth.id]);
+                const mineSet = new Set(mine);
+                const publicOthers = list.filter(p => !mineSet.has(p) && (p.visibility || 'public') !== 'private');
+                const privateOthers = isAdmin ? list.filter(p => !mineSet.has(p) && p.visibility === 'private') : [];
+                return { mine, publicOthers, privateOthers };
+            }, [presetMappings, auth && auth.id, auth && auth.role]);
+
             const renderPresetOptions = (keyPrefix) => {
-                const opt = (p, withOwner) => (
-                    <option key={`${keyPrefix}${p.label}`} value={p.label}>{p.label}{withOwner && p.ownerName ? ` · ${p.ownerName}` : ''}</option>
-                );
-                if (presetGroups.mine.length === 0) return presetGroups.others.map(p => opt(p, true));
-                return [
-                    <optgroup key={`${keyPrefix}g-mine`} label="⭐ 내 프리셋">{presetGroups.mine.map(p => opt(p, false))}</optgroup>,
-                    presetGroups.others.length > 0 && <optgroup key={`${keyPrefix}g-others`} label="그 외 프리셋">{presetGroups.others.map(p => opt(p, true))}</optgroup>
-                ];
+                const opt = (p, withOwner) => {
+                    const lockPrefix = p.visibility === 'private' ? '🔒 ' : '';
+                    const ownerSuffix = withOwner && p.ownerName ? ` · ${p.ownerName}` : '';
+                    return (
+                        <option key={`${keyPrefix}${p.label}`} value={p.label}>
+                            {lockPrefix}{p.label}{ownerSuffix}
+                        </option>
+                    );
+                };
+                const groups = [];
+                if (presetGroups.mine.length > 0) {
+                    groups.push(<optgroup key={`${keyPrefix}g-mine`} label="⭐ 내 프리셋">{presetGroups.mine.map(p => opt(p, false))}</optgroup>);
+                }
+                if (presetGroups.publicOthers.length > 0) {
+                    groups.push(<optgroup key={`${keyPrefix}g-public`} label="🌐 공개 프리셋">{presetGroups.publicOthers.map(p => opt(p, true))}</optgroup>);
+                }
+                if (presetGroups.privateOthers.length > 0) {
+                    groups.push(<optgroup key={`${keyPrefix}g-private`} label="🔒 타인 비공개 (관리자)">{presetGroups.privateOthers.map(p => opt(p, true))}</optgroup>);
+                }
+                return groups;
             };
             const [targetLibrary, setTargetLibrary] = useState(""); // 명칭 또는 ID
             const [targetRaceId, setTargetRaceId] = useState("");
@@ -3503,7 +3924,7 @@
             // --- 기존 상태 변수들 아래에 추가 ---
             const [showManualModal, setShowManualModal] = useState(false); // 수동 입력 팝업 노출 여부
             const [showPresetModal, setShowPresetModal] = useState(false);
-            const [presetForm, setPresetForm] = useState({ label: "", libId: "", raceId: "" });
+            const [presetForm, setPresetForm] = useState({ originalLabel: "", label: "", libId: "", raceId: "", visibility: "private" });
             const [manualIds, setManualIds] = useState(""); // 입력된 ID 텍스트
 
             // ➕ [추가] 추천 리스트에 이미 들어있는 ID (검색창의 '추가됨' 표시용)
@@ -3571,23 +3992,35 @@
                 }
             }, [isLoadingData]);
 
+            // 🔐 [개선] 로그인 계정 기준으로 프리셋 조회 (공개 + 본인 비공개 / 관리자는 전체)
+            useEffect(() => {
+                if (!auth || !auth.token) {
+                    setPresetMappings([]);
+                    setSelectedPreset("");
+                    return;
+                }
+                let cancelled = false;
+                gasPost({ mode: 'get_presets', token: auth.token })
+                    .then(j => {
+                        if (cancelled) return;
+                        if (j.code === 'AUTH') { expireAuth(); return; }
+                        if (j.status === 'success' && Array.isArray(j.data)) setPresetMappings(j.data);
+                    })
+                    .catch(e => console.warn("구글 시트 프리셋 로드 실패", e));
+                return () => { cancelled = true; };
+            }, [auth && auth.token]);
+
             useEffect(() => {
                 const initApp = async () => {
                     setIsLoadingData(true);
 
-                    // ⚡ [수정] 날씨·프리셋·트렌드·라이브픽은 await 없이 병렬 호출 → 도착하는 대로 화면에 반영
-                    //    로딩 화면은 아래 영화 DB(IndexedDB 캐시면 즉시)만 기다림
+                    // ⚡ [수정] 날씨·트렌드·라이브픽은 await 없이 병렬 호출 → 도착하는 대로 화면에 반영
+                    //    프리셋은 위 auth useEffect에서 로그인 토큰 기반 POST로 로드 (공개/비공개 권한 반영)
 
                     // 1. 날씨 (브라우저에서 직접 조회)
                     fetchRealWeather().then(w => { if (w) setContext(prev => ({ ...prev, ...w })); });
 
-                    // 2. 프리셋
-                    fetch(`${GAS_API_URL}?mode=get_presets&_t=${Date.now()}`)
-                        .then(r => r.json())
-                        .then(j => { if (j.status === 'success' && Array.isArray(j.data)) setPresetMappings(j.data); })
-                        .catch(e => console.warn("구글 시트 프리셋 로드 실패", e));
-
-                    // 3. 트렌드 (날씨는 덮어쓰지 않고 트렌드 키워드만 반영)
+                    // 2. 트렌드 (날씨는 덮어쓰지 않고 트렌드 키워드만 반영)
                     fetch(`${GAS_API_URL}?mode=trends&_t=${Date.now()}`)
                         .then(r => r.json())
                         .then(json => {
@@ -3718,9 +4151,17 @@
             const openPresetModal = (isEdit = false) => {
                 if (isEdit && selectedPreset) {
                     const target = presetMappings.find(p => p.label === selectedPreset);
-                    if (target) setPresetForm(target);
+                    if (target) {
+                        setPresetForm({
+                            originalLabel: target.label,
+                            label: target.label,
+                            libId: target.libId || "",
+                            raceId: target.raceId || "",
+                            visibility: target.visibility || "public"
+                        });
+                    }
                 } else {
-                    setPresetForm({ label: "", libId: "", raceId: "" });
+                    setPresetForm({ originalLabel: "", label: "", libId: "", raceId: "", visibility: "private" });
                 }
                 setShowPresetModal(true);
             };
@@ -3732,17 +4173,27 @@
                 }
                 showToast("구글 시트에 프리셋 저장 중...");
                 try {
-                    // 👤 [수정] 로그인 토큰과 함께 저장 → 시트에 작성자·수정일시가 기록됨
-                    const j = await gasPost({ mode: 'save_preset', token: auth.token, label: String(presetForm.label).trim(), libId: String(presetForm.libId).trim(), raceId: String(presetForm.raceId || '').trim() });
+                    const j = await gasPost({
+                        mode: 'save_preset',
+                        token: auth.token,
+                        originalLabel: presetForm.originalLabel || '',
+                        label: String(presetForm.label).trim(),
+                        libId: String(presetForm.libId).trim(),
+                        raceId: String(presetForm.raceId || '').trim(),
+                        visibility: presetForm.visibility || 'private'
+                    });
                     if (j.code === 'AUTH') { expireAuth(); return; }
                     if (j.status !== 'success') throw new Error(j.message || '저장 실패');
 
-                    // 로컬 상태 즉시 업데이트
                     const saved = j.preset;
-                    setPresetMappings(prev => [...prev.filter(p => p.label !== saved.label), saved]);
+                    const oldKey = presetForm.originalLabel || saved.label;
+                    setPresetMappings(prev => {
+                        const withoutOld = prev.filter(p => p.label !== oldKey && p.label !== saved.label);
+                        return [...withoutOld, saved];
+                    });
                     setSelectedPreset(saved.label);
                     setShowPresetModal(false);
-                    showToast("✅ 프리셋이 성공적으로 저장되었습니다.");
+                    showToast(`✅ 프리셋이 저장되었습니다. (${saved.visibility === 'private' ? '🔒 비공개' : '🌐 공개'})`);
                 } catch (e) {
                     showToast(`⚠️ 프리셋 저장 실패: ${e.message}`);
                 }
@@ -3754,12 +4205,14 @@
                 
                 showToast("구글 시트에서 프리셋 삭제 중...");
                 try {
-                    await fetch(`${GAS_API_URL}?mode=delete_preset&label=${encodeURIComponent(selectedPreset)}`);
+                    const j = await gasPost({ mode: 'delete_preset', token: auth.token, label: selectedPreset });
+                    if (j.code === 'AUTH') { expireAuth(); return; }
+                    if (j.status !== 'success') throw new Error(j.message || '삭제 실패');
                     setPresetMappings(prev => prev.filter(p => p.label !== selectedPreset));
                     setSelectedPreset("");
                     showToast("✅ 프리셋이 삭제되었습니다.");
                 } catch (e) {
-                    showToast("⚠️ 삭제 요청 중 오류 발생");
+                    showToast(`⚠️ 프리셋 삭제 실패: ${e.message}`);
                 }
             };
 
@@ -4681,10 +5134,10 @@
                 
                 // 👇 추가된 부분: 확인 창 띄우기 👇
                 const isConfirmed = window.confirm(
-                    "🚀 EUXP 및 RACE 연동을 시작합니다.\n\n" +
+                    "🚀 EUXP 및 RACE Admin v2 연동을 시작합니다.\n\n" +
                     "⚠️ 주의사항:\n" +
-                    "1. 현재 브라우저에 EUXP 시스템 로그인이 되어 있어야 합니다.\n" +
-                    "2. 자동화가 진행되는 동안 화면을 클릭하거나 창을 닫지 마세요.\n\n" +
+                    "1. 현재 브라우저에 EUXP 및 RACE Admin v2 로그인이 되어 있어야 합니다.\n" +
+                    "2. 자동화가 진행되는 동안 작업 탭을 클릭하거나 닫지 마세요.\n\n" +
                     "계속 진행하시겠습니까?"
                 );
                 
@@ -5270,6 +5723,7 @@
                                 dbData={dbData}
                                 pendingSignups={pendingSignups}
                                 onPendingChange={setPendingSignups}
+                                onPresetsChanged={setPresetMappings}
                                 onClose={() => setViewState(prevViewState || 'idle')}
                                 onAuthExpired={expireAuth}
                                 showToast={showToast}
@@ -5344,17 +5798,31 @@
                                             <button onClick={() => openPresetModal(false)} className="shrink-0 px-3 py-2.5 text-xs font-bold bg-indigo-50 text-indigo-600 rounded-xl hover:bg-indigo-100 whitespace-nowrap">
                                                 + 신규
                                             </button>
-                                            {selectedPreset && (
+                                            {selectedPreset && canEditSelectedPreset && (
                                                 <>
-                                                    <button onClick={() => openPresetModal(true)} className="shrink-0 px-2.5 py-2.5 text-xs font-bold bg-gray-100 text-gray-600 rounded-xl hover:bg-gray-200">
+                                                    <button onClick={() => openPresetModal(true)} title="프리셋 수정" className="shrink-0 px-2.5 py-2.5 text-xs font-bold bg-gray-100 text-gray-600 rounded-xl hover:bg-gray-200">
                                                         <Edit3 size={14} />
                                                     </button>
-                                                    <button onClick={handleDeletePreset} className="shrink-0 px-2.5 py-2.5 text-xs font-bold bg-rose-50 text-rose-500 rounded-xl hover:bg-rose-100">
+                                                    <button onClick={handleDeletePreset} title="프리셋 삭제" className="shrink-0 px-2.5 py-2.5 text-xs font-bold bg-rose-50 text-rose-500 rounded-xl hover:bg-rose-100">
                                                         <Trash2 size={14} />
                                                     </button>
                                                 </>
                                             )}
                                         </div>
+                                        {selectedPresetObj && (
+                                            <div className="flex items-center justify-between text-[11px] text-gray-400 px-1">
+                                                <span className="inline-flex items-center gap-1">
+                                                    {selectedPresetObj.visibility === 'private'
+                                                        ? <span className="inline-flex items-center gap-1 text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded-full font-bold"><Lock size={10} /> 비공개</span>
+                                                        : <span className="inline-flex items-center gap-1 text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded-full font-bold"><Globe size={10} /> 공개</span>
+                                                    }
+                                                    <span className="truncate">{selectedPresetObj.ownerName ? `작성: ${selectedPresetObj.ownerName}` : '공용 프리셋'}</span>
+                                                </span>
+                                                {!canEditSelectedPreset && (
+                                                    <span className="text-[10px] text-gray-400 whitespace-nowrap">읽기 전용</span>
+                                                )}
+                                            </div>
+                                        )}
                                     </div>
                                 </div>
 
@@ -5832,7 +6300,7 @@
                             <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
                                 <div className="bg-white w-full max-w-sm rounded-3xl p-7 space-y-5 shadow-2xl animate-slide-up">
                                     <div className="flex justify-between items-center border-b border-gray-100 pb-3">
-                                        <h3 className="text-lg font-bold text-gray-800">프리셋 설정</h3>
+                                        <h3 className="text-lg font-bold text-gray-800">{presetForm.originalLabel ? '프리셋 수정' : '신규 프리셋 설정'}</h3>
                                         <button onClick={() => setShowPresetModal(false)}><X size={20} className="text-gray-400"/></button>
                                     </div>
                                     <div className="space-y-4">
@@ -5851,17 +6319,38 @@
                                                 type="text" value={presetForm.libId} 
                                                 onChange={e => setPresetForm({...presetForm, libId: e.target.value})}
                                                 className="w-full border border-gray-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-blue-500 bg-gray-50"
-                                                placeholder="예: NB2000012458"
+                                                placeholder="예: NB2000012460"
                                             />
                                         </div>
                                         <div>
-                                            <label className="text-[11px] font-bold text-gray-500 block mb-1">RACE 블록 ID (선택)</label>
+                                            <label className="text-[11px] font-bold text-gray-500 block mb-1">RACE ID (선택 · .race 또는 .block)</label>
                                             <input 
                                                 type="text" value={presetForm.raceId} 
                                                 onChange={e => setPresetForm({...presetForm, raceId: e.target.value})}
-                                                className="w-full border border-gray-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-blue-500 bg-gray-50"
-                                                placeholder="예: RACE_TEST_001"
+                                                className="w-full border border-gray-300 rounded-xl px-3 py-2 text-sm font-mono focus:outline-none focus:border-blue-500 bg-gray-50"
+                                                placeholder="예: test_AI_curator.race 또는 xxx.block"
                                             />
+                                            <p className="text-[10px] text-gray-400 mt-1">· .block 입력 시 해당 블록만 빌드 / .race 입력 시 블록+레퍼런스 빌드</p>
+                                        </div>
+                                        <div>
+                                            <label className="text-[11px] font-bold text-gray-500 block mb-1.5">공개 범위</label>
+                                            <div className="grid grid-cols-2 gap-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setPresetForm({...presetForm, visibility: 'private'})}
+                                                    className={`flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold border transition-all ${presetForm.visibility === 'private' ? 'bg-amber-50 border-amber-400 text-amber-800 shadow-sm' : 'bg-gray-50 border-gray-200 text-gray-500 hover:bg-gray-100'}`}
+                                                >
+                                                    <Lock size={13} /> 비공개 (나만 보기)
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setPresetForm({...presetForm, visibility: 'public'})}
+                                                    className={`flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold border transition-all ${presetForm.visibility !== 'private' ? 'bg-emerald-50 border-emerald-400 text-emerald-800 shadow-sm' : 'bg-gray-50 border-gray-200 text-gray-500 hover:bg-gray-100'}`}
+                                                >
+                                                    <Globe size={13} /> 공개 (전체 공유)
+                                                </button>
+                                            </div>
+                                            <p className="text-[10px] text-gray-400 mt-1">· 비공개 프리셋은 본인과 관리자만 조회할 수 있습니다.</p>
                                         </div>
                                     </div>
                                     <button 
