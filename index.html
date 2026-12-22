@@ -516,28 +516,95 @@
             return 'bg-blue-50 text-blue-600 border-blue-100';
         };
 
-        const SearchBar = ({ query, setQuery, handleSearch, setShowFilters, compact = false, hasFilters = false }) => (
+        // 🛡️ [추가] 동일 검색어 중복 AI 호출 방지용 브라우저 캐시 (30분 TTL, sessionStorage + 메모리)
+        const PLAN_CACHE_STORAGE_KEY = 'curator_plan_cache_v1';
+        const PLAN_CACHE_TTL_MS = 30 * 60 * 1000;
+        const PLAN_CACHE_MAX_ENTRIES = 20;
+        const planMemoryCache = new Map();
+
+        const makePlanCacheKey = (queryStr, heroList = []) => {
+            const q = String(queryStr || '').trim().replace(/\s+/g, ' ').toLowerCase();
+            const heroes = (Array.isArray(heroList) ? heroList : [])
+                .map(h => String(h || '').trim().replace(/\s+/g, ' ').toLowerCase())
+                .filter(Boolean)
+                .sort()
+                .join('|');
+            return `${q}::${heroes}`;
+        };
+
+        const loadPlanCacheStore = () => {
+            try {
+                const raw = sessionStorage.getItem(PLAN_CACHE_STORAGE_KEY);
+                const parsed = raw ? JSON.parse(raw) : {};
+                return parsed && typeof parsed === 'object' ? parsed : {};
+            } catch (e) { return {}; }
+        };
+
+        const readPlanCache = (key) => {
+            const now = Date.now();
+            const mem = planMemoryCache.get(key);
+            if (mem) {
+                if (now - mem.ts < PLAN_CACHE_TTL_MS) return mem;
+                planMemoryCache.delete(key);
+            }
+            const store = loadPlanCacheStore();
+            const item = store[key];
+            if (item && now - item.ts < PLAN_CACHE_TTL_MS && item.aiResponse) {
+                planMemoryCache.set(key, item);
+                return item;
+            }
+            return null;
+        };
+
+        const writePlanCache = (key, aiResponse) => {
+            if (!aiResponse || !Array.isArray(aiResponse.recommendedTitles) || aiResponse.recommendedTitles.length === 0) return;
+            const now = Date.now();
+            const entry = { ts: now, aiResponse };
+            planMemoryCache.set(key, entry);
+            try {
+                const store = loadPlanCacheStore();
+                store[key] = entry;
+                const validEntries = Object.entries(store)
+                    .filter(([, v]) => v && now - v.ts < PLAN_CACHE_TTL_MS)
+                    .sort((a, b) => b[1].ts - a[1].ts)
+                    .slice(0, PLAN_CACHE_MAX_ENTRIES);
+                sessionStorage.setItem(PLAN_CACHE_STORAGE_KEY, JSON.stringify(Object.fromEntries(validEntries)));
+            } catch (e) {}
+        };
+
+        const SearchBar = ({ query, setQuery, handleSearch, setShowFilters, compact = false, hasFilters = false, disabled = false }) => (
             <div className={`relative group z-10 transition-all ${compact ? 'shadow-none' : 'shadow-sm'}`}>
                 <input
                     type="text"
                     value={query}
+                    disabled={disabled}
                     onChange={(e) => setQuery(e.target.value)}
-                    onKeyDown={(e) => e.key === "Enter" && handleSearch()}
-                    placeholder="검색어 또는 편성 테마를 입력하세요"
-                    className={`w-full bg-white border border-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all placeholder:text-gray-300 ${compact ? 'py-3 pl-4 pr-20 text-base rounded-xl' : 'p-5 pr-24 text-lg rounded-2xl'}`}
+                    onKeyDown={(e) => {
+                        if (disabled || e.nativeEvent?.isComposing || e.keyCode === 229) return;
+                        if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleSearch();
+                        }
+                    }}
+                    placeholder={disabled ? "AI 큐레이션 생성 중… 잠시만 기다려주세요" : "검색어 또는 편성 테마를 입력하세요"}
+                    className={`w-full bg-white border border-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all placeholder:text-gray-300 disabled:bg-gray-50 disabled:text-gray-400 disabled:cursor-not-allowed ${compact ? 'py-3 pl-4 pr-20 text-base rounded-xl' : 'p-5 pr-24 text-lg rounded-2xl'}`}
                 />
                 <div className={`absolute right-2 flex gap-1 ${compact ? 'top-2' : 'top-3'}`}>
                     <button 
+                        type="button"
+                        disabled={disabled}
                         onClick={() => setShowFilters(true)}
-                        className={`rounded-lg transition-all flex items-center justify-center ${compact ? 'p-1.5 w-8 h-8' : 'p-2.5'} ${hasFilters ? 'bg-blue-100 text-blue-600' : 'bg-gray-50 text-gray-400 hover:bg-gray-100'}`}
+                        className={`rounded-lg transition-all flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed ${compact ? 'p-1.5 w-8 h-8' : 'p-2.5'} ${hasFilters ? 'bg-blue-100 text-blue-600' : 'bg-gray-50 text-gray-400 hover:bg-gray-100'}`}
                     >
                         <Filter size={compact ? 16 : 20} />
                     </button>
                     <button 
-                        onClick={() => handleSearch()}
-                        className={`rounded-lg transition-all flex items-center justify-center ${compact ? 'p-1.5 w-8 h-8' : 'p-2.5'} ${query ? 'bg-blue-600 text-white shadow-md' : 'bg-gray-100 text-gray-300'}`}
+                        type="button"
+                        disabled={disabled || !String(query || '').trim()}
+                        onClick={() => !disabled && handleSearch()}
+                        className={`rounded-lg transition-all flex items-center justify-center disabled:cursor-not-allowed ${compact ? 'p-1.5 w-8 h-8' : 'p-2.5'} ${disabled ? 'bg-blue-100 text-blue-600' : (String(query || '').trim() ? 'bg-blue-600 text-white shadow-md hover:bg-blue-700' : 'bg-gray-100 text-gray-300')}`}
                     >
-                        <ArrowRight size={compact ? 16 : 20} />
+                        {disabled ? <RotateCcw size={compact ? 16 : 20} className="animate-spin" /> : <ArrowRight size={compact ? 16 : 20} />}
                     </button>
                 </div>
             </div>
@@ -4097,11 +4164,16 @@
                 { bg: "bg-pink-50", border: "border-pink-100", hover: "hover:border-pink-300", tag: "text-pink-700 bg-white/80 border-pink-200" }
             ];
 
-            // [수정] 트렌드 새로고침 핸들러 (날씨 보존 로직 추가)
+            // [수정] 트렌드 새로고침 핸들러 (관리자 전용 + 확인창 + 날씨 보존)
             const handleTrendRefresh = async () => {
+                if (!auth || auth.role !== '관리자') {
+                    showToast("🔒 트렌드 새로고침은 관리자만 사용할 수 있습니다.");
+                    return;
+                }
                 if (isTrendRefreshing) return; // 중복 클릭 방지
+                if (!window.confirm("트렌드 픽을 새로 수집·생성할까요?\n(AI 호출이 3회 발생하며 약 30~60초 걸릴 수 있습니다.)")) return;
                 setIsTrendRefreshing(true);
-                showToast("최신 트렌드를 분석 중입니다... (약 5초)");
+                showToast("최신 트렌드를 분석 중입니다... (약 30~60초)");
                 
                 try {
                     // 백엔드에 'refresh_picks' 모드로 요청
@@ -4272,6 +4344,25 @@
             const [loadingMsgIndex, setLoadingMsgIndex] = useState(0);
             const [isLoadingData, setIsLoadingData] = useState(true);
             const [isSearching, setIsSearching] = useState(false);
+            // 🛡️ [추가] 중복 호출 방지 락 · 캐시 메타 · 로딩 경과 시간
+            const searchInFlightRef = useRef(false);
+            const refineInFlightRef = useRef(false);
+            const [curationHeroTitles, setCurationHeroTitles] = useState([]);
+            const [searchCacheMeta, setSearchCacheMeta] = useState(null); // { ts } | null
+            const [searchElapsedSec, setSearchElapsedSec] = useState(0);
+
+            useEffect(() => {
+                if (viewState !== 'thinking') {
+                    setSearchElapsedSec(0);
+                    return;
+                }
+                setSearchElapsedSec(0);
+                const startedAt = Date.now();
+                const timer = setInterval(() => {
+                    setSearchElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+                }, 1000);
+                return () => clearInterval(timer);
+            }, [viewState]);
             
             const [selectedItems, setSelectedItems] = useState(new Set());
             const [isDragSelecting, setIsDragSelecting] = useState(false);
@@ -4730,6 +4821,8 @@
 
             const clearCache = async () => {
                 try {
+                    planMemoryCache.clear();
+                    try { sessionStorage.removeItem(PLAN_CACHE_STORAGE_KEY); } catch (e) {}
                     await clearIndexedDB();
                     window.location.reload();
                 } catch (e) {
@@ -4822,6 +4915,10 @@
             };
 
             const resetAllStates = () => {
+                if (searchInFlightRef.current) {
+                    showToast("⏳ AI 큐레이션 생성 중입니다. 완료될 때까지 잠시만 기다려주세요.");
+                    return;
+                }
                 setQuery("");
                 setViewState("idle");
                 setResults([]);
@@ -4842,6 +4939,8 @@
 
                 // 💬 [추가] 대화형 수정 상태 초기화
                 setCurationQuery("");
+                setCurationHeroTitles([]);
+                setSearchCacheMeta(null);
                 setChatTurns([]);
                 setAiSuggestions([]);
                 setUnmatchedRecs([]);
@@ -5085,37 +5184,57 @@
             };
 
             // 🦸 [수정] heroTitles: 트렌드 픽/라이브 픽에서 넘어오는 '기준 작품' (GAS가 Live_Programs_DB로 B tv ID 확정)
-            const handleSearch = async (inputQuery, heroTitles = []) => {
-                const targetQuery = inputQuery || query;
+            // 🛡️ [추가] 중복·연타 호출 방지 락 + 동일 검색어 30분 브라우저 캐시 (options.forceRefresh=true 시 캐시 우회)
+            const handleSearch = async (inputQuery, heroTitles = [], options = {}) => {
+                if (searchInFlightRef.current) {
+                    showToast("⏳ 이미 AI 큐레이션을 생성 중입니다. 잠시만 기다려주세요.");
+                    return;
+                }
+                const rawTarget = typeof inputQuery === 'string' ? inputQuery : query;
+                const targetQuery = String(rawTarget || '').trim();
                 const heroList = Array.isArray(heroTitles) ? heroTitles.filter(t => String(t || '').trim()).slice(0, 3) : [];
                 if (!targetQuery) return;
 
+                const forceRefresh = !!(options && options.forceRefresh);
+                const cacheKey = makePlanCacheKey(targetQuery, heroList);
+                const cachedEntry = !forceRefresh ? readPlanCache(cacheKey) : null;
+
+                searchInFlightRef.current = true;
                 setQuery(targetQuery);
-                setViewState("thinking");
                 setIsSearching(true);
-                setResults([]);
-                
-                // [수정] 검색 시작 시 원본 결과 초기화
-                setOriginalResults([]); 
                 setSelectedItems(new Set());
 
-                const { start: defaultStart, end: defaultEnd } = getDefaultDates();
+                if (!cachedEntry) {
+                    setViewState("thinking");
+                    setResults([]);
+                    // [수정] 검색 시작 시 원본 결과 초기화
+                    setOriginalResults([]);
+                }
 
                 try {
                     let aiResponse = { recommendedTitles: [], strategy: "", blockTitle: "" };
 
-                    try {
-                        const heroParam = heroList.length > 0 ? `&hero=${encodeURIComponent(JSON.stringify(heroList))}` : '';
-                        const weatherParam = context.weather && !/확인|조회/.test(context.weather) ? `&weather=${encodeURIComponent(context.weather)}` : '';
-                        const tempParam = context.temp && context.temp !== '--' ? `&temp=${encodeURIComponent(context.temp)}` : '';
-                        // 🌤️ [개선] 쿼리에 날씨를 강제 삽입하지 않고 별도 참고 파라미터로 분리 전달 (시즈널·날씨 과다 반영 방지)
-                        const response = await fetch(`${GAS_API_URL}?query=${encodeURIComponent(targetQuery)}${weatherParam}${tempParam}&mode=planning${heroParam}`);
-                        if (response.ok) {
-                            const json = await response.json();
-                            aiResponse = json;
+                    if (cachedEntry) {
+                        aiResponse = cachedEntry.aiResponse;
+                        setSearchCacheMeta({ ts: cachedEntry.ts });
+                        const mins = Math.max(0, Math.floor((Date.now() - cachedEntry.ts) / 60000));
+                        showToast(`⚡ ${mins < 1 ? '방금 전' : `${mins}분 전`} 동일 검색 결과를 불러왔습니다 (중복 AI 호출 절약)`);
+                    } else {
+                        setSearchCacheMeta(null);
+                        try {
+                            const heroParam = heroList.length > 0 ? `&hero=${encodeURIComponent(JSON.stringify(heroList))}` : '';
+                            const weatherParam = context.weather && !/확인|조회/.test(context.weather) ? `&weather=${encodeURIComponent(context.weather)}` : '';
+                            const tempParam = context.temp && context.temp !== '--' ? `&temp=${encodeURIComponent(context.temp)}` : '';
+                            // 🌤️ [개선] 쿼리에 날씨를 강제 삽입하지 않고 별도 참고 파라미터로 분리 전달 (시즈널·날씨 과다 반영 방지)
+                            const response = await fetch(`${GAS_API_URL}?query=${encodeURIComponent(targetQuery)}${weatherParam}${tempParam}&mode=planning${heroParam}`);
+                            if (response.ok) {
+                                const json = await response.json();
+                                aiResponse = json;
+                                writePlanCache(cacheKey, json);
+                            }
+                        } catch (e) {
+                            console.warn("AI Planning API Failed, using local heuristic");
                         }
-                    } catch (e) {
-                        console.warn("AI Planning API Failed, using local heuristic");
                     }
 
                     const seasonalInfo = getSeasonalKeywords();
@@ -5137,6 +5256,7 @@
 
                     // 💬 [추가] 대화형 수정의 시작점: 최초 요청과 AI 결과 요약을 첫 대화로 기록
                     setCurationQuery(targetQuery);
+                    setCurationHeroTitles(heroList);
                     setChatTurns([
                         { role: 'user', text: targetQuery },
                         { role: 'model', text: `${aiResponse.strategy || '추천 리스트를 만들었습니다.'} (추천 ${normalizedRecs.length}건 중 ${finalCandidates.length}건 매칭${unmatched.length ? `, ${unmatched.length}건은 B tv에서 못 찾음` : ''})` }
@@ -5161,8 +5281,17 @@
                     showToast("검색 중 오류가 발생했습니다.");
                     setViewState("idle");
                 } finally {
+                    searchInFlightRef.current = false;
                     setIsSearching(false);
                 }
+            };
+
+            // 🔄 [추가] 캐시를 무시하고 명시적으로 AI에게 새 추천 리스트 요청
+            const handleForceReRecommend = () => {
+                const target = String(curationQuery || query || '').trim();
+                if (!target || searchInFlightRef.current) return;
+                if (!window.confirm(`"${target}" 주제로 AI에게 새로운 추천 리스트를 다시 요청할까요?\n(기존 리스트를 부분 수정하려면 아래 '이어서 다듬기'를 이용하면 더 정확합니다.)`)) return;
+                handleSearch(target, curationHeroTitles, { forceRefresh: true });
             };
 
             // 💬 [추가] 대화형 수정: 현재 화면 리스트 + 매칭 실패 + 이전 대화를 함께 보내고, AI가 준 추가/제거만 반영
@@ -5170,8 +5299,9 @@
             //   - 새로 추가된 작품은 같은 매칭 엔진을 거쳐 리스트 맨 뒤에 붙음
             const handleRefine = async (instructionArg) => {
                 const instruction = String(instructionArg !== undefined ? instructionArg : refineText).trim();
-                if (!instruction || isRefining) return;
+                if (!instruction || isRefining || refineInFlightRef.current) return;
 
+                refineInFlightRef.current = true;
                 setIsRefining(true);
                 setPendingInstruction(instruction);
                 const listSnapshot = results;
@@ -5238,6 +5368,7 @@
                     setOriginalResults(prev => applyOrder([...prev.filter(it => !removeIds.has(it.id)), ...added]));
                     setSelectedItems(prev => new Set([...prev].filter(id => !removeIds.has(id))));
                     setUnmatchedRecs(unmatched);
+                    setSearchCacheMeta(null);
                     if (json.strategy) setStrategy(json.strategy);
                     if (json.blockTitle) setBlockTitle(String(json.blockTitle).replace(/([\u2700-\u27BF]|[\uE000-\uF8FF]|\uD83C[\uDC00-\uDFFF]|\uD83D[\uDC00-\uDFFF]|[\u2011-\u26FF]|\uD83E[\uDD10-\uDDFF]|\uFE0F)/g, '').trim());
                     setAiSuggestions(Array.isArray(json.suggestions) ? json.suggestions : []);
@@ -5251,6 +5382,7 @@
                     console.error("Refine Error:", e);
                     showToast("⚠️ 수정 요청 실패: " + e.message);
                 } finally {
+                    refineInFlightRef.current = false;
                     setIsRefining(false);
                     setPendingInstruction("");
                 }
@@ -5345,6 +5477,8 @@
                 setSortMode('default');
                 setQuery(session.query || '');
                 setCurationQuery(session.query || '');
+                setCurationHeroTitles([]);
+                setSearchCacheMeta(null);
                 setBlockTitle(session.blockTitle || '');
                 setStrategy(session.strategy || '');
 
@@ -5905,6 +6039,7 @@
                                     setShowFilters={setShowFilters} 
                                     hasFilters={hasActiveFilters} 
                                     compact={true} 
+                                    disabled={isSearching}
                                 />
                             </div>
                             
@@ -5997,13 +6132,15 @@
                                     <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between px-2 mb-4 gap-4">
                                         <div className="flex items-center gap-3">
                                             <h3 className="text-lg font-extrabold text-gray-900 tracking-tight">Today's Trend Pick</h3>
-                                            <button 
-                                                onClick={handleTrendRefresh} disabled={isTrendRefreshing}
-                                                className="p-2 rounded-full bg-white border border-gray-200 hover:border-indigo-300 hover:text-indigo-600 shadow-sm transition-all active:scale-95 group"
-                                                title="최신 트렌드로 업데이트"
-                                            >
-                                                <RotateCcw size={14} className={`text-gray-400 group-hover:text-indigo-600 ${isTrendRefreshing ? "animate-spin" : ""}`} />
-                                            </button>
+                                            {auth && auth.role === '관리자' && (
+                                                <button 
+                                                    onClick={handleTrendRefresh} disabled={isTrendRefreshing}
+                                                    className="p-2 rounded-full bg-white border border-gray-200 hover:border-indigo-300 hover:text-indigo-600 shadow-sm transition-all active:scale-95 group disabled:opacity-50"
+                                                    title="최신 트렌드로 업데이트 (관리자 전용)"
+                                                >
+                                                    <RotateCcw size={14} className={`text-gray-400 group-hover:text-indigo-600 ${isTrendRefreshing ? "animate-spin" : ""}`} />
+                                                </button>
+                                            )}
                                         </div>
                                     
                                         {/* 탭 메뉴 및 다운로드 버튼 컨테이너 */}
@@ -6289,8 +6426,9 @@
                                                 return (
                                                     <button 
                                                         key={i} 
+                                                        disabled={isSearching}
                                                         onClick={() => handleSearch(targetQuery, (item && Array.isArray(item.heroTitles)) ? item.heroTitles : [])} 
-                                                        className={`flex flex-row md:flex-col items-center md:items-start h-full p-4 md:p-5 rounded-2xl border shadow-sm transition-all group text-left relative overflow-hidden ${style.bg} ${style.border} ${style.hover} hover:-translate-y-1 hover:shadow-md w-full`}
+                                                        className={`flex flex-row md:flex-col items-center md:items-start h-full p-4 md:p-5 rounded-2xl border shadow-sm transition-all group text-left relative overflow-hidden disabled:opacity-60 disabled:cursor-not-allowed ${style.bg} ${style.border} ${style.hover} hover:-translate-y-1 hover:shadow-md w-full`}
                                                     >
                                                         <div className="flex-shrink-0 mr-4 md:mr-0 md:mb-4 relative z-10">
                                                             <div className="w-12 h-12 md:w-10 md:h-10 rounded-xl bg-white flex items-center justify-center text-2xl md:text-xl shadow-sm group-hover:scale-110 transition-transform">
@@ -6332,20 +6470,24 @@
                         
                         {/* Thinking View */}
                         {viewState === "thinking" && (
-                            <div className="flex flex-col items-center justify-center h-[50vh] space-y-8 animate-fade-in">
+                            <div className="flex flex-col items-center justify-center h-[50vh] space-y-6 animate-fade-in">
                                 <div className="relative">
                                     <div className="absolute inset-0 bg-blue-500 blur-2xl opacity-20 rounded-full animate-ping"></div>
                                     <div className="w-24 h-24 bg-white rounded-3xl shadow-xl border border-blue-100 flex items-center justify-center relative z-10">
                                         <Sparkles size={40} className="text-blue-600 animate-spin-slow" />
                                     </div>
                                 </div>
-                                <div className="text-center space-y-2">
+                                <div className="text-center space-y-2.5">
                                     <h3 className="text-2xl font-bold text-gray-800">
                                         AI 큐레이션 생성 중...
                                     </h3>
-                                    <p className="text-gray-500">
-                                        최적의 콘텐츠를 매칭하고 있습니다.<br/>
-                                        잠시만 기다려주세요.
+                                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-50 border border-blue-100 text-xs font-bold text-blue-700 tabular-nums">
+                                        <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse"></span>
+                                        <span>{searchElapsedSec}초 경과 · 응답 생성 중</span>
+                                    </div>
+                                    <p className="text-gray-500 text-sm">
+                                        최적의 콘텐츠를 분석·매칭하고 있습니다.<br/>
+                                        <span className="text-xs text-gray-400">중복 호출 방지를 위해 완료될 때까지 검색창이 잠시 잠깁니다.</span>
                                     </p>
                                 </div>
                             </div>
@@ -6414,8 +6556,30 @@
                                             <Sparkles size={64} fill="currentColor" />
                                         </div>
                                         <div className="relative z-10 w-full">
-                                            <div className="flex items-center gap-1.5 mb-0.5 text-violet-200 text-[10px] font-bold tracking-wider">
-                                                <Sparkles size={11} /> 노출될 블록 타이틀 (직접 수정 가능)
+                                            <div className="flex flex-wrap items-center justify-between gap-2 mb-0.5">
+                                                <div className="flex items-center gap-1.5 text-violet-200 text-[10px] font-bold tracking-wider">
+                                                    <Sparkles size={11} /> 노출될 블록 타이틀 (직접 수정 가능)
+                                                    {searchCacheMeta && (
+                                                        <span
+                                                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-white/15 text-white text-[10px] font-bold tracking-normal"
+                                                            title="30분 이내 동일 검색어 재호출 방지를 위해 캐시된 AI 추천을 재사용했습니다"
+                                                        >
+                                                            ⚡ 캐시 재사용
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                {(curationQuery || query) && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={handleForceReRecommend}
+                                                        disabled={isSearching}
+                                                        title="캐시를 무시하고 AI에게 새로운 추천 리스트를 다시 요청합니다"
+                                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold transition-colors whitespace-nowrap disabled:opacity-40"
+                                                    >
+                                                        <RefreshCw size={11} className={isSearching ? 'animate-spin' : ''} />
+                                                        <span>다시 추천받기</span>
+                                                    </button>
+                                                )}
                                             </div>
                                             <input 
                                                 type="text" 
@@ -7392,6 +7556,7 @@
                                     
                                     <div className="pt-2">
                                         <button 
+                                            disabled={isSearching}
                                             onClick={() => {
                                                 // 💡 OriginalTitle + 채널 + 분석 내용으로 똑똑한 검색!
                                                 const insightTxt = selectedLivePick.history[selectedHistoryIdx]?.insight || "";
@@ -7401,7 +7566,7 @@
                                                 handleSearch(searchTxt, [targetTitle]); // 🦸 [수정] 보고 있던 작품을 기준 작품으로
                                                 setSelectedLivePick(null);
                                             }}
-                                            className="w-full py-4 bg-gray-900 text-white rounded-xl font-bold text-lg hover:bg-gray-800 transition-colors shadow-lg flex items-center justify-center gap-2"
+                                            className="w-full py-4 bg-gray-900 text-white rounded-xl font-bold text-lg hover:bg-gray-800 transition-colors shadow-lg flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                                         >
                                             <Search size={18} /> 연관 VOD 검색 및 편성
                                         </button>
