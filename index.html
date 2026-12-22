@@ -3208,7 +3208,7 @@
                                     <h3 className="text-base font-bold text-gray-900 flex items-center gap-2"><Sliders size={17} className="text-blue-600" /> 수집 · 종영 판정 수치 기준</h3>
                                     <p className="text-xs text-gray-500 mt-0.5">네이버 방영중 수집, 신규/종영 판정, 트렌드 캐시 주기에 적용됩니다.</p>
                                 </div>
-                                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3">
                                     {[
                                         ['minRating', '최소 시청률 (%)', 0, 10, 0.1],
                                         ['newDays', '신규 유지 (일)', 1, 30, 1],
@@ -3216,17 +3216,30 @@
                                         ['upcomingMaxTrackDays', '예정작 추적 (일)', 7, 90, 1],
                                         ['minAiringListForStale', '수집 정상 하한 (건)', 5, 100, 1],
                                         ['trendUpdateHours', '트렌드 주기 (시간)', 1, 24, 1],
+                                        ['trendDiffMinPct', '트렌드 변화 임계 (%)', 0, 100, 5],
                                     ].map(([k, lbl, min, max, step]) => (
                                         <div key={k} className="rounded-xl border border-gray-200 bg-gray-50/70 p-3">
                                             <label className="block text-[11px] font-bold text-gray-500 mb-1">{lbl}</label>
                                             <input
                                                 type="number" min={min} max={max} step={step}
-                                                value={cfg[k]}
+                                                value={cfg[k] ?? 0}
                                                 onChange={e => setCfg({ ...cfg, [k]: Number(e.target.value) })}
                                                 className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-sm font-extrabold text-gray-900"
                                             />
                                         </div>
                                     ))}
+                                </div>
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-gray-100">
+                                    <label className="inline-flex items-center gap-2 text-xs font-bold text-gray-700 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={cfg.trendSkipOffHours !== false}
+                                            onChange={e => setCfg({ ...cfg, trendSkipOffHours: e.target.checked })}
+                                            className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                                        />
+                                        <span>야간(20~08시)·주말 트렌드 자동 갱신 스킵</span>
+                                    </label>
+                                    <span className="text-[11px] text-gray-400">※ 트렌드 변화 임계(%)가 0이면 Diff 스킵 비활성화, 기본 30% 미만이면 Gemini 3호출 생략</span>
                                 </div>
                             </div>
 
@@ -3712,7 +3725,365 @@
             );
         };
 
-        // ⚙️ [추가] 관리자 센터 메인 컨테이너 (관리자 전용 — 7개 전체 탭)
+        // 📊🧠 [추가] 관리자 센터 탭: AI 호출 사용량 · 로그 & 워크플로우별 추론 상한(thinkingBudget) 튜닝
+        const AdminAiUsageTab = ({ call, showToast }) => {
+            const [days, setDays] = useState(7);
+            const [filterUser, setFilterUser] = useState('');
+            const [filterWorkflow, setFilterWorkflow] = useState('');
+            const [usage, setUsage] = useState(null);
+            const [usageLoading, setUsageLoading] = useState(false);
+            const [usageError, setUsageError] = useState('');
+
+            const [thinkingData, setThinkingData] = useState(null);
+            const [budgets, setBudgets] = useState({});
+            const [thinkingBusy, setThinkingBusy] = useState(false);
+            const [thinkingError, setThinkingError] = useState('');
+
+            const loadUsage = async (opts = {}) => {
+                const d = opts.days !== undefined ? opts.days : days;
+                const u = opts.user !== undefined ? opts.user : filterUser;
+                const w = opts.workflow !== undefined ? opts.workflow : filterWorkflow;
+                setUsageLoading(true);
+                setUsageError('');
+                try {
+                    const j = await call({ mode: 'admin_ai_usage_summary', days: d, user: u, workflow: w, limit: 150 });
+                    setUsage(j);
+                } catch (e) {
+                    setUsageError(e.message);
+                } finally {
+                    setUsageLoading(false);
+                }
+            };
+
+            const loadThinking = async () => {
+                setThinkingError('');
+                try {
+                    const j = await call({ mode: 'admin_thinking_get' });
+                    setThinkingData(j);
+                    setBudgets(j.budgets || {});
+                } catch (e) {
+                    setThinkingError(e.message);
+                }
+            };
+
+            useEffect(() => {
+                loadUsage();
+                loadThinking();
+            }, []);
+
+            const thinkingDirty = thinkingData && JSON.stringify(budgets) !== JSON.stringify(thinkingData.budgets);
+
+            const saveBudgets = async (nextBudgets) => {
+                setThinkingBusy(true);
+                setThinkingError('');
+                try {
+                    const j = await call({ mode: 'admin_thinking_set', budgets: nextBudgets });
+                    setThinkingData(prev => ({ ...prev, budgets: j.budgets, customized: j.customized, updated: j.updated }));
+                    setBudgets(j.budgets);
+                    showToast('✅ 워크플로우별 추론 상한(thinkingBudget)을 저장했습니다. 다음 AI 호출부터 즉시 적용됩니다.');
+                } catch (e) {
+                    setThinkingError(e.message);
+                } finally {
+                    setThinkingBusy(false);
+                }
+            };
+
+            const fmtNum = (n) => Number(n || 0).toLocaleString();
+            const fmtBudget = (v) => {
+                const n = Number(v);
+                if (isNaN(n) || n < 0) return '무제한';
+                if (n === 0) return '끄기 (0)';
+                return `${n.toLocaleString()} 토큰`;
+            };
+
+            const totals = usage?.totals || {};
+            const workflows = thinkingData?.workflows || usage?.workflows || [];
+
+            return (
+                <div className="space-y-6">
+                    {/* 1. AI 호출 사용량 · 비용 대시보드 */}
+                    <div className="bg-white border border-gray-200 rounded-2xl p-5 shadow-sm space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                                <h3 className="text-base font-extrabold text-gray-900 flex items-center gap-2">
+                                    <Zap size={17} className="text-amber-500" /> AI 호출 사용량 · 사용자별 로그
+                                </h3>
+                                <p className="text-xs text-gray-500 mt-0.5">스프레드시트 <code className="bg-gray-100 px-1.5 py-0.5 rounded text-[11px]">AI_Usage_Log</code> 시트에 실시간 적재되는 Gemini 토큰·추론·예상 비용 집계입니다.</p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                                <select
+                                    value={days}
+                                    onChange={(e) => { const v = Number(e.target.value); setDays(v); loadUsage({ days: v }); }}
+                                    className="text-xs font-bold bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 outline-none focus:border-slate-400"
+                                >
+                                    <option value={1}>오늘 (1일)</option>
+                                    <option value={7}>최근 7일</option>
+                                    <option value={30}>최근 30일</option>
+                                    <option value={90}>최근 90일</option>
+                                </select>
+                                <select
+                                    value={filterUser}
+                                    onChange={(e) => { const v = e.target.value; setFilterUser(v); loadUsage({ user: v }); }}
+                                    className="text-xs font-bold bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 outline-none focus:border-slate-400"
+                                >
+                                    <option value="">전체 사용자</option>
+                                    {(usage?.users || []).map(u => (
+                                        <option key={u.id} value={u.id}>{u.name} ({u.id})</option>
+                                    ))}
+                                </select>
+                                <select
+                                    value={filterWorkflow}
+                                    onChange={(e) => { const v = e.target.value; setFilterWorkflow(v); loadUsage({ workflow: v }); }}
+                                    className="text-xs font-bold bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 outline-none focus:border-slate-400"
+                                >
+                                    <option value="">전체 워크플로우</option>
+                                    {workflows.map(w => (
+                                        <option key={w.key} value={w.key}>{w.label}</option>
+                                    ))}
+                                </select>
+                                <button
+                                    onClick={() => loadUsage()}
+                                    disabled={usageLoading}
+                                    className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 px-3 py-2 rounded-xl disabled:opacity-50"
+                                >
+                                    <RefreshCw size={12} className={usageLoading ? 'animate-spin' : ''} /> 새로고침
+                                </button>
+                            </div>
+                        </div>
+
+                        {usageError && <p className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">{usageError}</p>}
+
+                        {/* 요약 KPI 카드 4개 */}
+                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                                <div className="text-[11px] font-bold text-slate-500">총 호출 수</div>
+                                <div className="text-xl font-extrabold text-slate-900 mt-1">{fmtNum(totals.calls)}<span className="text-xs font-semibold text-slate-500 ml-1">회</span></div>
+                                <div className="text-[11px] text-slate-500 mt-0.5">성공 {fmtNum(totals.successCalls)} · 실패 <span className={totals.failCalls > 0 ? 'text-rose-600 font-bold' : ''}>{fmtNum(totals.failCalls)}</span></div>
+                            </div>
+                            <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5">
+                                <div className="text-[11px] font-bold text-indigo-600">총 토큰 (In / Out)</div>
+                                <div className="text-xl font-extrabold text-indigo-950 mt-1">{fmtNum(totals.totalTokens)}</div>
+                                <div className="text-[11px] text-indigo-700/80 mt-0.5">In {fmtNum(totals.inputTokens)} · Out {fmtNum(totals.outputTokens)}</div>
+                            </div>
+                            <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5">
+                                <div className="text-[11px] font-bold text-amber-700">추론(Thought) 토큰</div>
+                                <div className="text-xl font-extrabold text-amber-900 mt-1">{fmtNum(totals.thoughtTokens)}</div>
+                                <div className="text-[11px] text-amber-800/80 mt-0.5">출력 과금 중 비중 <b>{totals.thoughtRatio || 0}%</b></div>
+                            </div>
+                            <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5">
+                                <div className="text-[11px] font-bold text-emerald-700">예상 누적 비용 (참고)</div>
+                                <div className="text-xl font-extrabold text-emerald-950 mt-1">₩{fmtNum(Math.round(totals.costKrw || 0))}</div>
+                                <div className="text-[11px] text-emerald-800/80 mt-0.5">최근 {usage?.days || days}일 기준 (1,450원/$)</div>
+                            </div>
+                        </div>
+
+                        {/* 사용자별 / 워크플로우별 2단 집계 */}
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                            <div className="rounded-xl border border-gray-200 overflow-hidden">
+                                <div className="bg-gray-50 px-3.5 py-2 border-b border-gray-200 text-xs font-extrabold text-gray-700">👤 사용자별 사용량</div>
+                                <div className="max-h-56 overflow-y-auto">
+                                    <table className="w-full text-xs">
+                                        <thead className="bg-white sticky top-0 border-b border-gray-100 text-[11px] text-gray-400">
+                                            <tr>
+                                                <th className="text-left px-3 py-1.5">사용자</th>
+                                                <th className="text-right px-2 py-1.5">호출</th>
+                                                <th className="text-right px-2 py-1.5">Thought</th>
+                                                <th className="text-right px-3 py-1.5">예상비용</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-gray-100">
+                                            {(usage?.byUser || []).length === 0 ? (
+                                                <tr><td colSpan={4} className="text-center py-6 text-gray-400">아직 적재된 로그가 없습니다.</td></tr>
+                                            ) : (usage.byUser.map(u => (
+                                                <tr key={u.userId} className="hover:bg-gray-50">
+                                                    <td className="px-3 py-1.5 font-bold text-gray-800">{u.userName} <span className="font-normal text-gray-400">({u.userId})</span></td>
+                                                    <td className="px-2 py-1.5 text-right font-mono">{fmtNum(u.calls)}</td>
+                                                    <td className="px-2 py-1.5 text-right font-mono text-amber-700">{fmtNum(u.thoughtTokens)}</td>
+                                                    <td className="px-3 py-1.5 text-right font-mono font-bold text-emerald-700">₩{fmtNum(Math.round(u.costKrw))}</td>
+                                                </tr>
+                                            )))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+
+                            <div className="rounded-xl border border-gray-200 overflow-hidden">
+                                <div className="bg-gray-50 px-3.5 py-2 border-b border-gray-200 text-xs font-extrabold text-gray-700">⚙️ 워크플로우별 사용량 (평균 Thought / Output)</div>
+                                <div className="max-h-56 overflow-y-auto">
+                                    <table className="w-full text-xs">
+                                        <thead className="bg-white sticky top-0 border-b border-gray-100 text-[11px] text-gray-400">
+                                            <tr>
+                                                <th className="text-left px-3 py-1.5">워크플로우</th>
+                                                <th className="text-right px-2 py-1.5">호출</th>
+                                                <th className="text-right px-2 py-1.5">평균 Thought</th>
+                                                <th className="text-right px-2 py-1.5">평균 Out</th>
+                                                <th className="text-right px-3 py-1.5">예상비용</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-gray-100">
+                                            {(usage?.byWorkflow || []).length === 0 ? (
+                                                <tr><td colSpan={5} className="text-center py-6 text-gray-400">아직 적재된 로그가 없습니다.</td></tr>
+                                            ) : (usage.byWorkflow.map(w => (
+                                                <tr key={w.workflow} className="hover:bg-gray-50">
+                                                    <td className="px-3 py-1.5 font-bold text-gray-800">{w.label}</td>
+                                                    <td className="px-2 py-1.5 text-right font-mono">{fmtNum(w.calls)}</td>
+                                                    <td className="px-2 py-1.5 text-right font-mono text-amber-700">{fmtNum(w.avgThought)}</td>
+                                                    <td className="px-2 py-1.5 text-right font-mono text-indigo-700">{fmtNum(w.avgOutput)}</td>
+                                                    <td className="px-3 py-1.5 text-right font-mono font-bold text-emerald-700">₩{fmtNum(Math.round(w.costKrw))}</td>
+                                                </tr>
+                                            )))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* 최근 호출 상세 로그 */}
+                        <div className="rounded-xl border border-gray-200 overflow-hidden">
+                            <div className="bg-gray-50 px-3.5 py-2 border-b border-gray-200 flex items-center justify-between">
+                                <span className="text-xs font-extrabold text-gray-700">📋 최근 호출 로그 (최신 {(usage?.recent || []).length}건)</span>
+                            </div>
+                            <div className="max-h-72 overflow-auto">
+                                <table className="w-full text-[11px] whitespace-nowrap">
+                                    <thead className="bg-white sticky top-0 border-b border-gray-100 text-gray-400">
+                                        <tr>
+                                            <th className="text-left px-3 py-1.5">시각(KST)</th>
+                                            <th className="text-left px-2 py-1.5">사용자</th>
+                                            <th className="text-left px-2 py-1.5">워크플로우</th>
+                                            <th className="text-left px-2 py-1.5">모델</th>
+                                            <th className="text-right px-2 py-1.5">In</th>
+                                            <th className="text-right px-2 py-1.5">Thought</th>
+                                            <th className="text-right px-2 py-1.5">Out</th>
+                                            <th className="text-right px-2 py-1.5">비용</th>
+                                            <th className="text-right px-2 py-1.5">시간</th>
+                                            <th className="text-center px-2 py-1.5">상태</th>
+                                            <th className="text-left px-3 py-1.5">쿼리요약</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-gray-100">
+                                        {(usage?.recent || []).length === 0 ? (
+                                            <tr><td colSpan={11} className="text-center py-8 text-gray-400">표시할 호출 로그가 없습니다.</td></tr>
+                                        ) : (usage.recent.map((r, idx) => (
+                                            <tr key={`${r.ts}-${idx}`} className="hover:bg-gray-50">
+                                                <td className="px-3 py-1.5 font-mono text-gray-500">{r.ts.slice(5)}</td>
+                                                <td className="px-2 py-1.5 font-bold text-gray-800">{r.userName}</td>
+                                                <td className="px-2 py-1.5 text-gray-700">{r.workflowLabel}</td>
+                                                <td className="px-2 py-1.5 font-mono text-gray-500">{r.model}</td>
+                                                <td className="px-2 py-1.5 text-right font-mono text-gray-600">{fmtNum(r.inputTokens)}</td>
+                                                <td className="px-2 py-1.5 text-right font-mono text-amber-700 font-bold">{fmtNum(r.thoughtTokens)}</td>
+                                                <td className="px-2 py-1.5 text-right font-mono text-indigo-700">{fmtNum(r.outputTokens)}</td>
+                                                <td className="px-2 py-1.5 text-right font-mono text-emerald-700">₩{r.costKrw}</td>
+                                                <td className="px-2 py-1.5 text-right font-mono text-gray-500">{(r.ms / 1000).toFixed(1)}s</td>
+                                                <td className="px-2 py-1.5 text-center">
+                                                    <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${r.status === '실패' ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}`}>{r.status}</span>
+                                                </td>
+                                                <td className="px-3 py-1.5 text-gray-600 max-w-[260px] truncate" title={r.querySummary}>{r.querySummary}</td>
+                                            </tr>
+                                        )))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* 2. 워크플로우별 추론 상한(thinkingBudget) 튜닝 */}
+                    <div className="bg-white border border-gray-200 rounded-2xl p-5 shadow-sm space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                                <h3 className="text-base font-extrabold text-gray-900 flex items-center gap-2">
+                                    <Sliders size={17} className="text-violet-600" /> 워크플로우별 추론 상한 (thinkingBudget) 튜닝
+                                </h3>
+                                <p className="text-xs text-gray-500 mt-0.5">
+                                    모델 다운그레이드 없이 워크플로우별 최대 추론(Thought) 토큰만 제어합니다. <b>-1 = 무제한(모델 기본값)</b>, <b>0 = 추론 끄기</b>, <b>양수 = 상한 토큰 수</b>
+                                </p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                                {thinkingData?.recommended && (
+                                    <button
+                                        onClick={() => setBudgets({ ...thinkingData.recommended })}
+                                        className="text-xs font-bold text-violet-700 bg-violet-50 border border-violet-200 hover:bg-violet-100 px-3 py-2 rounded-xl"
+                                    >
+                                        ✨ 권장값 일괄 채우기
+                                    </button>
+                                )}
+                                {thinkingData?.defaults && (
+                                    <button
+                                        onClick={() => setBudgets({ ...thinkingData.defaults })}
+                                        className="text-xs font-bold text-gray-600 bg-white border border-gray-200 hover:bg-gray-50 px-3 py-2 rounded-xl"
+                                    >
+                                        기본값(무제한)으로
+                                    </button>
+                                )}
+                                <button
+                                    onClick={() => saveBudgets(budgets)}
+                                    disabled={thinkingBusy || !thinkingDirty}
+                                    className="text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 px-4 py-2 rounded-xl disabled:opacity-40"
+                                >
+                                    {thinkingBusy ? '저장 중…' : '저장'}
+                                </button>
+                            </div>
+                        </div>
+
+                        {thinkingError && <p className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">{thinkingError}</p>}
+
+                        <div className="divide-y divide-gray-100 border border-gray-200 rounded-xl overflow-hidden">
+                            {workflows.map(w => {
+                                const val = budgets[w.key] !== undefined ? budgets[w.key] : w.defaultBudget;
+                                const presets = w.key === 'model_test' ? [-1, 0] : [-1, 512, 1024, 1536, 2048];
+                                return (
+                                    <div key={w.key} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-white hover:bg-slate-50/60">
+                                        <div className="min-w-[220px] flex-1">
+                                            <div className="flex items-center gap-2">
+                                                <span className="text-xs font-extrabold text-gray-900">{w.label}</span>
+                                                <code className="text-[10px] text-gray-400 bg-gray-100 px-1.5 py-0.5 rounded">{w.key}</code>
+                                                <span className="text-[10px] font-bold text-violet-700 bg-violet-50 border border-violet-200 px-1.5 py-0.5 rounded-full">
+                                                    권장: {fmtBudget(w.recommended)}
+                                                </span>
+                                            </div>
+                                            <p className="text-[11px] text-gray-500 mt-0.5">{w.desc}</p>
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            {presets.map(p => (
+                                                <button
+                                                    key={p}
+                                                    type="button"
+                                                    onClick={() => setBudgets(prev => ({ ...prev, [w.key]: p }))}
+                                                    className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition-colors ${Number(val) === p ? 'bg-violet-600 text-white border-violet-600' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-100'}`}
+                                                >
+                                                    {p < 0 ? '무제한' : p === 0 ? '끄기' : p}
+                                                </button>
+                                            ))}
+                                            <input
+                                                type="number"
+                                                min={-1}
+                                                max={32768}
+                                                step={128}
+                                                value={val}
+                                                onChange={(e) => {
+                                                    const n = e.target.value === '' ? -1 : Number(e.target.value);
+                                                    setBudgets(prev => ({ ...prev, [w.key]: isNaN(n) ? -1 : n }));
+                                                }}
+                                                className="w-24 text-right font-mono text-xs font-bold bg-gray-50 border border-gray-200 rounded-lg px-2.5 py-1 outline-none focus:border-violet-400"
+                                            />
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-400">
+                            <span>
+                                {thinkingData?.customized ? '관리자 커스텀 설정 적용 중' : '기본값(무제한) 적용 중'}
+                                {thinkingData?.updated ? ` · 마지막 변경 ${thinkingData.updated}` : ''}
+                            </span>
+                            <span>※ thinkingConfig 미지원 모델은 자동으로 기본 모드로 우회 호출됩니다.</span>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // ⚙️ [추가] 관리자 센터 메인 컨테이너 (관리자 전용 — 8개 전체 탭)
         const AdminCenterView = ({ auth, activeTab, onTabChange, dbData, pendingSignups, onPendingChange, onPresetsChanged, extStatus, extChecking, onRefreshExtStatus, onDownloadExt, onClose, onAuthExpired, showToast, onReloadDb }) => {
             const [promptFocusKey, setPromptFocusKey] = useState('');
             const call = async (body) => {
@@ -3734,6 +4105,7 @@
                 { id: 'collector', label: '수집 로직 설정', icon: Sliders },
                 { id: 'presets', label: '프리셋 관리', icon: Server },
                 { id: 'titles', label: '편성타이틀 업데이트', icon: Database },
+                { id: 'ai_usage', label: 'AI 사용량 · 추론 제어', icon: Zap },
                 { id: 'users', label: '사용자 · AI 모델', icon: Users, badge: pendingSignups },
             ];
 
@@ -3800,6 +4172,7 @@
                                 embedded={true}
                             />
                         )}
+                        {activeTab === 'ai_usage' && <AdminAiUsageTab call={call} showToast={showToast} />}
                         {activeTab === 'users' && <AdminUsersModelsTab auth={auth} call={call} showToast={showToast} onPendingChange={onPendingChange} />}
                     </div>
                 </div>
@@ -4176,9 +4549,13 @@
                 showToast("최신 트렌드를 분석 중입니다... (약 30~60초)");
                 
                 try {
-                    // 백엔드에 'refresh_picks' 모드로 요청
-                    const res = await fetch(`${GAS_API_URL}?mode=refresh_picks&_t=${new Date().getTime()}`);
-                    const json = await res.json();
+                    // 백엔드에 'refresh_picks' 모드로 관리자 토큰 포함 POST 요청
+                    const json = await gasPost({ mode: 'refresh_picks', token: auth.token });
+                    if (json.code === 'AUTH') { expireAuth(); return; }
+                    if (json.status !== 'success') {
+                        showToast(json.message || "업데이트 실패");
+                        return;
+                    }
                     
                     if (json.status === 'success') {
                         // [수정] 탭 구조 데이터 반영
@@ -4190,7 +4567,15 @@
                         }
                         
                         // [핵심 수정] 날씨(weather, temp)는 덮어쓰지 않고, 트렌드 키워드만 업데이트!
-                        setContext(prev => ({ ...prev, trends: (json.context && json.context.trends) || prev.trends }));
+                        const nextTrends = (json.context && json.context.trends) || [];
+                        setContext(prev => ({ ...prev, trends: nextTrends.length ? nextTrends : prev.trends }));
+                        if (json.timestamp) {
+                            const d = new Date(json.timestamp);
+                            setLastUpdated(`${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`);
+                        }
+                        if (json.tabs) {
+                            try { localStorage.setItem('curator_trend_cache_v1', JSON.stringify({ tabs: json.tabs, trends: nextTrends, timestamp: json.timestamp || Date.now() })); } catch (err) {}
+                        }
                         await fetchLivePick();
                         
                         showToast("🔥 트렌드와 날씨가 업데이트되었습니다!");
@@ -4416,9 +4801,26 @@
             const [bulkStartDate, setBulkStartDate] = useState("");
             const [bulkEndDate, setBulkEndDate] = useState("");
 
-            const [context, setContext] = useState({ weather: "날씨 확인 중", temp: "--", trends: [] });
+            const TREND_LS_KEY = 'curator_trend_cache_v1';
+            const readCachedTrends = () => {
+                try {
+                    const raw = localStorage.getItem(TREND_LS_KEY);
+                    if (!raw) return null;
+                    const parsed = JSON.parse(raw);
+                    return (parsed && parsed.tabs) ? parsed : null;
+                } catch (e) { return null; }
+            };
+            const initialTrendCache = useMemo(() => readCachedTrends(), []);
 
-            const [trendTabs, setTrendTabs] = useState({ person: [], viral: [], onair: [], tpo: [] });
+            const [context, setContext] = useState(() => ({
+                weather: "날씨 확인 중",
+                temp: "--",
+                trends: (initialTrendCache && Array.isArray(initialTrendCache.trends)) ? initialTrendCache.trends : []
+            }));
+
+            const [trendTabs, setTrendTabs] = useState(() =>
+                (initialTrendCache && initialTrendCache.tabs) || { person: [], viral: [], onair: [], tpo: [] }
+            );
 
             // ✅ 어제 요일 구하기 헬퍼
             const getYesterdayDay = () => {
@@ -4510,7 +4912,13 @@
             
             // [수정] todaysPicks는 이제 상태가 아니라, activeTab에 따라 파생되는 변수
             const todaysPicks = trendTabs[activeTab] || [];
-            const [lastUpdated, setLastUpdated] = useState(null);
+            const [lastUpdated, setLastUpdated] = useState(() => {
+                if (initialTrendCache && initialTrendCache.timestamp) {
+                    const d = new Date(initialTrendCache.timestamp);
+                    return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+                }
+                return null;
+            });
 
             const [selectedGenres, setSelectedGenres] = useState([]);
             const [priceType, setPriceType] = useState("all"); 
@@ -4716,16 +5124,20 @@
                     // 1. 날씨 (브라우저에서 직접 조회)
                     fetchRealWeather().then(w => { if (w) setContext(prev => ({ ...prev, ...w })); });
 
-                    // 2. 트렌드 (날씨는 덮어쓰지 않고 트렌드 키워드만 반영)
-                    fetch(`${GAS_API_URL}?mode=trends&_t=${Date.now()}`)
+                    // 2. 트렌드 (localStorage 즉시 렌더 + Cloudflare 캐시 히트용 무파라미터 요청 후 최신화)
+                    fetch(`${GAS_API_URL}?mode=trends`)
                         .then(r => r.json())
                         .then(json => {
                             if (json.status !== 'success') return;
+                            const nextTrends = (json.context && json.context.trends) || [];
                             if (json.tabs) setTrendTabs(json.tabs);
-                            setContext(prev => ({ ...prev, trends: (json.context && json.context.trends) || prev.trends }));
+                            if (nextTrends.length) setContext(prev => ({ ...prev, trends: nextTrends }));
                             if (json.timestamp) {
                                 const date = new Date(json.timestamp);
                                 setLastUpdated(`${date.getHours()}:${String(date.getMinutes()).padStart(2, '0')}`);
+                            }
+                            if (json.tabs) {
+                                try { localStorage.setItem(TREND_LS_KEY, JSON.stringify({ tabs: json.tabs, trends: nextTrends, timestamp: json.timestamp || Date.now() })); } catch (err) {}
                             }
                         })
                         .catch(e => console.warn("트렌드 동기화 실패:", e));
@@ -5222,15 +5634,38 @@
                     } else {
                         setSearchCacheMeta(null);
                         try {
-                            const heroParam = heroList.length > 0 ? `&hero=${encodeURIComponent(JSON.stringify(heroList))}` : '';
-                            const weatherParam = context.weather && !/확인|조회/.test(context.weather) ? `&weather=${encodeURIComponent(context.weather)}` : '';
-                            const tempParam = context.temp && context.temp !== '--' ? `&temp=${encodeURIComponent(context.temp)}` : '';
-                            // 🌤️ [개선] 쿼리에 날씨를 강제 삽입하지 않고 별도 참고 파라미터로 분리 전달 (시즈널·날씨 과다 반영 방지)
-                            const response = await fetch(`${GAS_API_URL}?query=${encodeURIComponent(targetQuery)}${weatherParam}${tempParam}&mode=planning${heroParam}`);
-                            if (response.ok) {
-                                const json = await response.json();
+                            const weatherVal = context.weather && !/확인|조회/.test(context.weather) ? context.weather : '';
+                            const tempVal = context.temp && context.temp !== '--' ? context.temp : '';
+                            // 🔐 [개선] 로그인 토큰 포함 POST 요청 (사용자별 AI 호출 로그 적재 + URL 노출 방지)
+                            const json = await gasPost({
+                                mode: 'planning',
+                                token: auth ? auth.token : '',
+                                query: targetQuery,
+                                hero: heroList,
+                                weather: weatherVal,
+                                temp: tempVal
+                            });
+                            if (json.code === 'AUTH') {
+                                expireAuth();
+                                setViewState("idle");
+                                return;
+                            }
+                            if (json.status === 'success') {
                                 aiResponse = json;
                                 writePlanCache(cacheKey, json);
+                            } else if (String(json.message || '').includes('지원하지 않는 POST mode')) {
+                                // GAS 최신 배포 전 무중단 하위 호환 폴백
+                                const heroParam = heroList.length > 0 ? `&hero=${encodeURIComponent(JSON.stringify(heroList))}` : '';
+                                const weatherParam = weatherVal ? `&weather=${encodeURIComponent(weatherVal)}` : '';
+                                const tempParam = tempVal ? `&temp=${encodeURIComponent(tempVal)}` : '';
+                                const res = await fetch(`${GAS_API_URL}?query=${encodeURIComponent(targetQuery)}${weatherParam}${tempParam}&mode=planning${heroParam}`);
+                                if (res.ok) {
+                                    const fbJson = await res.json();
+                                    aiResponse = fbJson;
+                                    writePlanCache(cacheKey, fbJson);
+                                }
+                            } else {
+                                showToast(json.message || "AI 추천 요청에 실패했습니다.");
                             }
                         } catch (e) {
                             console.warn("AI Planning API Failed, using local heuristic");
@@ -5321,6 +5756,7 @@
                 try {
                     const json = await gasPost({
                         mode: 'refine',
+                        token: auth ? auth.token : '',
                         query: curationQuery || query,
                         instruction,
                         blockTitle,
@@ -5328,6 +5764,7 @@
                         currentList,
                         unmatched: unmatchedRecs.map(r => ({ title: r.rawTitle, type: r.targetType, region: r.region }))
                     });
+                    if (json.code === 'AUTH') { expireAuth(); return; }
                     if (json.status !== 'success') throw new Error(json.message || '응답 오류');
 
                     // 1) 제거
