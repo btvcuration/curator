@@ -4231,6 +4231,13 @@
             };
 
             const openDetail = async (id) => {
+                // 모바일(<1024px)에서 이미 열린 카드를 다시 누르면 아코디언 접기
+                if (selectedId === id && typeof window !== 'undefined' && window.innerWidth < 1024) {
+                    setSelectedId('');
+                    setDetail(null);
+                    setDetailLoading(false);
+                    return;
+                }
                 setSelectedId(id);
                 setDetail(null);
                 setDetailLoading(true);
@@ -4257,6 +4264,71 @@
                 fetchList(0, f);
             };
             const inputCls = "bg-white border border-gray-200 rounded-lg px-2.5 py-2 text-xs text-gray-700 outline-none focus:border-blue-400";
+
+            const renderDetailBody = (isMobile = false) => {
+                if (detailLoading) return <div className={`${isMobile ? 'py-8' : 'py-16'} text-center text-gray-400 text-sm`}>불러오는 중…</div>;
+                if (!detail) return null;
+                return (
+                    <div className={isMobile ? 'space-y-3' : 'space-y-4'}>
+                        <div className="flex flex-wrap items-start justify-between gap-2.5">
+                            <div className="min-w-0 flex-1">
+                                {!isMobile && (
+                                    <h4 className="text-lg font-extrabold text-gray-900 leading-tight break-keep">{detail.session.blockTitle || detail.session.query || '(제목 없음)'}</h4>
+                                )}
+                                <p className={`text-[11px] text-gray-500 ${isMobile ? '' : 'mt-1'}`}>
+                                    {detail.session.userName} · 최종 {detail.session.lastSaved.slice(0, 16)}
+                                    {detail.session.firstSaved !== detail.session.lastSaved && ` · 최초 ${detail.session.firstSaved.slice(0, 16)}`}
+                                </p>
+                            </div>
+                            <button
+                                onClick={() => onLoad(detail)}
+                                className={`shrink-0 flex items-center gap-1.5 text-xs font-bold text-white bg-blue-600 ${isMobile ? 'px-3 py-2' : 'px-3.5 py-2.5'} rounded-xl hover:bg-blue-700 shadow-sm`}
+                            >
+                                <RotateCcw size={14} /> 불러와서 재편성
+                            </button>
+                        </div>
+
+                        <dl className="grid grid-cols-[64px_1fr] sm:grid-cols-[72px_1fr] gap-x-2.5 gap-y-1 text-xs bg-gray-50 rounded-xl p-2.5 sm:p-3 border border-gray-100">
+                            <dt className="text-gray-400 font-bold">검색어</dt><dd className="text-gray-700 break-all">{detail.session.query || '-'}</dd>
+                            {detail.session.strategy && <><dt className="text-gray-400 font-bold">전략</dt><dd className="text-gray-700">{detail.session.strategy}</dd></>}
+                            <dt className="text-gray-400 font-bold">대상</dt>
+                            <dd className="text-gray-700 font-mono break-all">{[detail.session.preset, detail.session.libId, detail.session.raceId].filter(Boolean).join(' · ') || '-'}</dd>
+                            <dt className="text-gray-400 font-bold">행동</dt><dd className="text-gray-700">{detail.session.actions}</dd>
+                        </dl>
+
+                        {Array.isArray(detail.session.chat) && detail.session.chat.length > 2 && (
+                            <details className="text-xs">
+                                <summary className="cursor-pointer font-bold text-indigo-600">AI 대화 기록 {(detail.session.chat.length - 2) / 2}건</summary>
+                                <div className="mt-2 space-y-1.5 bg-gray-50 rounded-xl p-3 border border-gray-100">
+                                    {detail.session.chat.slice(2).map((t, i) => (
+                                        <div key={i} className={t.role === 'user' ? 'font-bold text-gray-800' : 'text-indigo-700 pl-3 border-l-2 border-indigo-200'}>
+                                            {t.role === 'user' ? '🙋 ' : '🤖 '}{t.text}
+                                        </div>
+                                    ))}
+                                </div>
+                            </details>
+                        )}
+
+                        <div className={`space-y-1.5 sm:space-y-2 ${isMobile ? 'max-h-[55vh]' : 'max-h-[60vh]'} overflow-y-auto pr-1`}>
+                            {detail.items.map(it => (
+                                <div key={`${it.order}-${it.id}`} className="flex items-center gap-2.5 sm:gap-3 p-2 rounded-xl border border-gray-100 bg-white">
+                                    <span className="w-5 sm:w-6 text-center text-[11px] font-bold text-gray-400 shrink-0">{it.order}</span>
+                                    <PosterThumb img={posterById.get(it.id)} w={34} h={48} size="80_115" className="rounded-md" />
+                                    <div className="flex-1 min-w-0">
+                                        <div className="text-xs sm:text-sm font-bold text-gray-900 truncate">{it.title || '(DB에 없는 ID)'}</div>
+                                        <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-gray-400">
+                                            <span className="font-mono">{it.id}</span>
+                                            {it.metaType && <span>· {it.metaType}</span>}
+                                            {it.aiTitle && it.aiTitle !== it.title && <span className="truncate">· AI 추천명: {it.aiTitle}</span>}
+                                        </div>
+                                    </div>
+                                    <span className={`shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded border ${SOURCE_STYLE[it.source] || SOURCE_STYLE['AI']}`}>{it.source || 'AI'}</span>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                );
+            };
 
             return (
                 <div className="w-full max-w-[1600px] mx-auto px-2 mt-8 space-y-4 animate-fade-in">
@@ -4303,30 +4375,42 @@
                             {!loading && list.length === 0 && !error && (
                                 <div className="py-16 text-center text-gray-400 bg-white rounded-xl border border-dashed border-gray-200 text-sm">조건에 맞는 이력이 없습니다.</div>
                             )}
-                            {list.map(h => (
-                                <button
-                                    key={h.id}
-                                    onClick={() => openDetail(h.id)}
-                                    className={`w-full text-left bg-white p-3.5 rounded-xl border transition-colors ${selectedId === h.id ? 'border-blue-400 ring-1 ring-blue-400' : 'border-gray-100 hover:border-blue-200'}`}
-                                >
-                                    <div className="flex items-center justify-between gap-2 mb-1">
-                                        <span className="text-[11px] font-mono text-gray-400">{h.lastSaved.slice(0, 16)}</span>
-                                        <div className="flex items-center gap-1">
-                                            {h.actions.split(',').map(a => a.trim()).filter(Boolean).map(a => (
-                                                <span key={a} className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${ACTION_STYLE[a] || ACTION_STYLE['복사']}`}>{a}</span>
-                                            ))}
-                                        </div>
+                            {list.map(h => {
+                                const isSelected = selectedId === h.id;
+                                return (
+                                    <div key={h.id} className="space-y-1.5">
+                                        <button
+                                            onClick={() => openDetail(h.id)}
+                                            className={`w-full text-left bg-white p-3.5 rounded-xl border transition-colors ${isSelected ? 'border-blue-400 ring-1 ring-blue-400' : 'border-gray-100 hover:border-blue-200'}`}
+                                        >
+                                            <div className="flex items-center justify-between gap-2 mb-1">
+                                                <span className="text-[11px] font-mono text-gray-400">{h.lastSaved.slice(0, 16)}</span>
+                                                <div className="flex items-center gap-1">
+                                                    {h.actions.split(',').map(a => a.trim()).filter(Boolean).map(a => (
+                                                        <span key={a} className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${ACTION_STYLE[a] || ACTION_STYLE['복사']}`}>{a}</span>
+                                                    ))}
+                                                    <span className={`lg:hidden text-[11px] text-gray-400 ml-0.5 transition-transform ${isSelected ? 'rotate-180 text-blue-600' : ''}`}>▾</span>
+                                                </div>
+                                            </div>
+                                            <div className="font-bold text-sm text-gray-900 truncate">{h.blockTitle || h.query || '(제목 없음)'}</div>
+                                            <div className="flex items-center gap-2 mt-1 text-[11px] text-gray-500 min-w-0">
+                                                <span className="font-bold text-gray-700 shrink-0">{h.userName}</span>
+                                                <span className="shrink-0">· {h.count}건</span>
+                                                {h.preset && <span className="truncate">· {h.preset}</span>}
+                                                {h.parentId && <span className="shrink-0 text-slate-400">· 불러와서 수정</span>}
+                                            </div>
+                                            {h.blockTitle && h.query && <div className="text-[11px] text-gray-400 truncate mt-0.5">검색어: {h.query}</div>}
+                                        </button>
+
+                                        {/* 📱 모바일 전용: 선택된 카드 바로 아래에 타이틀 리스트 인라인 전개 */}
+                                        {isSelected && (
+                                            <div className="lg:hidden bg-white rounded-xl border border-blue-200 shadow-sm p-3.5 animate-fade-in">
+                                                {renderDetailBody(true)}
+                                            </div>
+                                        )}
                                     </div>
-                                    <div className="font-bold text-sm text-gray-900 truncate">{h.blockTitle || h.query || '(제목 없음)'}</div>
-                                    <div className="flex items-center gap-2 mt-1 text-[11px] text-gray-500 min-w-0">
-                                        <span className="font-bold text-gray-700 shrink-0">{h.userName}</span>
-                                        <span className="shrink-0">· {h.count}건</span>
-                                        {h.preset && <span className="truncate">· {h.preset}</span>}
-                                        {h.parentId && <span className="shrink-0 text-slate-400">· 불러와서 수정</span>}
-                                    </div>
-                                    {h.blockTitle && h.query && <div className="text-[11px] text-gray-400 truncate mt-0.5">검색어: {h.query}</div>}
-                                </button>
-                            ))}
+                                );
+                            })}
                             {list.length < total && (
                                 <button onClick={() => fetchList(list.length)} disabled={loading} className="w-full py-2.5 text-xs font-bold text-gray-600 bg-white border border-gray-200 rounded-xl hover:bg-gray-50 disabled:opacity-50">
                                     {loading ? '불러오는 중…' : `더 보기 (${list.length}/${total})`}
@@ -4334,68 +4418,10 @@
                             )}
                         </div>
 
-                        {/* 상세 */}
-                        <div className="w-full flex-1 min-w-0 bg-white rounded-2xl border border-gray-100 shadow-sm p-5 lg:sticky lg:top-28">
+                        {/* 🖥️ 데스크톱 전용 우측 고정 상세 */}
+                        <div className="hidden lg:block w-full flex-1 min-w-0 bg-white rounded-2xl border border-gray-100 shadow-sm p-5 lg:sticky lg:top-28">
                             {!selectedId && <div className="py-16 text-center text-gray-400 text-sm">왼쪽 목록에서 이력을 선택하세요.</div>}
-                            {selectedId && detailLoading && <div className="py-16 text-center text-gray-400 text-sm">불러오는 중…</div>}
-                            {detail && !detailLoading && (
-                                <div className="space-y-4">
-                                    <div className="flex items-start justify-between gap-3">
-                                        <div className="min-w-0">
-                                            <h4 className="text-lg font-extrabold text-gray-900 leading-tight break-keep">{detail.session.blockTitle || detail.session.query || '(제목 없음)'}</h4>
-                                            <p className="text-[11px] text-gray-500 mt-1">
-                                                {detail.session.userName} · 최종 {detail.session.lastSaved.slice(0, 16)}
-                                                {detail.session.firstSaved !== detail.session.lastSaved && ` · 최초 ${detail.session.firstSaved.slice(0, 16)}`}
-                                            </p>
-                                        </div>
-                                        <button
-                                            onClick={() => onLoad(detail)}
-                                            className="shrink-0 flex items-center gap-1.5 text-xs font-bold text-white bg-blue-600 px-3.5 py-2.5 rounded-xl hover:bg-blue-700 shadow-sm"
-                                        >
-                                            <RotateCcw size={14} /> 불러와서 재편성
-                                        </button>
-                                    </div>
-
-                                    <dl className="grid grid-cols-[72px_1fr] gap-x-3 gap-y-1.5 text-xs bg-gray-50 rounded-xl p-3 border border-gray-100">
-                                        <dt className="text-gray-400 font-bold">검색어</dt><dd className="text-gray-700 break-all">{detail.session.query || '-'}</dd>
-                                        {detail.session.strategy && <><dt className="text-gray-400 font-bold">전략</dt><dd className="text-gray-700">{detail.session.strategy}</dd></>}
-                                        <dt className="text-gray-400 font-bold">대상</dt>
-                                        <dd className="text-gray-700 font-mono">{[detail.session.preset, detail.session.libId, detail.session.raceId].filter(Boolean).join(' · ') || '-'}</dd>
-                                        <dt className="text-gray-400 font-bold">행동</dt><dd className="text-gray-700">{detail.session.actions}</dd>
-                                    </dl>
-
-                                    {Array.isArray(detail.session.chat) && detail.session.chat.length > 2 && (
-                                        <details className="text-xs">
-                                            <summary className="cursor-pointer font-bold text-indigo-600">AI 대화 기록 {(detail.session.chat.length - 2) / 2}건</summary>
-                                            <div className="mt-2 space-y-1.5 bg-gray-50 rounded-xl p-3 border border-gray-100">
-                                                {detail.session.chat.slice(2).map((t, i) => (
-                                                    <div key={i} className={t.role === 'user' ? 'font-bold text-gray-800' : 'text-indigo-700 pl-3 border-l-2 border-indigo-200'}>
-                                                        {t.role === 'user' ? '🙋 ' : '🤖 '}{t.text}
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        </details>
-                                    )}
-
-                                    <div className="space-y-2 max-h-[60vh] overflow-y-auto pr-1">
-                                        {detail.items.map(it => (
-                                            <div key={`${it.order}-${it.id}`} className="flex items-center gap-3 p-2 rounded-xl border border-gray-100">
-                                                <span className="w-6 text-center text-[11px] font-bold text-gray-400 shrink-0">{it.order}</span>
-                                                <PosterThumb img={posterById.get(it.id)} w={36} h={52} size="80_115" className="rounded-md" />
-                                                <div className="flex-1 min-w-0">
-                                                    <div className="text-sm font-bold text-gray-900 truncate">{it.title || '(DB에 없는 ID)'}</div>
-                                                    <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-gray-400">
-                                                        <span className="font-mono">{it.id}</span>
-                                                        {it.metaType && <span>· {it.metaType}</span>}
-                                                        {it.aiTitle && it.aiTitle !== it.title && <span className="truncate">· AI 추천명: {it.aiTitle}</span>}
-                                                    </div>
-                                                </div>
-                                                <span className={`shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded border ${SOURCE_STYLE[it.source] || SOURCE_STYLE['AI']}`}>{it.source || 'AI'}</span>
-                                            </div>
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
+                            {selectedId && renderDetailBody(false)}
                         </div>
                     </div>
                 </div>
